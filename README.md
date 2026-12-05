@@ -18,7 +18,7 @@ FastAPI + SQLAlchemy skeleton, Section 5 demo seed, API-key protection, and cont
 
 ## Route inventory
 
-The route inventory is in `docs/api-contract.md`. Person 1 Tasks 2–9 are implemented to the documented scope, with scripted risk integration and liability inputs called out where upstream data is not yet available. Remaining stubs are explicitly marked `stub: true`. Person 2's general risk engine and authenticated role enforcement remain.
+The route inventory is in `docs/api-contract.md`. Person 1 Tasks 2–10 are implemented to the documented scope, with scripted risk integration and liability inputs called out where upstream data is not yet available. Remaining stubs are explicitly marked `stub: true`. Person 2's general risk engine and Task 11 reliability/evaluation work remain.
 
 ## Deployment plan (Render)
 

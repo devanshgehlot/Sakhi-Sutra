@@ -26,8 +26,12 @@ def verify_pin(pin: str, encoded: str) -> bool:
         return False
 
 
-def issue_session(member_id: str) -> str:
-    payload = json.dumps({"sub": member_id, "exp": int(time.time()) + settings.voice_session_minutes * 60},
+def issue_session(member_id: str, role: str = "member", order_id: str | None = None) -> str:
+    payload_data = {"sub": member_id, "role": role,
+                    "exp": int(time.time()) + settings.voice_session_minutes * 60}
+    if order_id:
+        payload_data["order_id"] = order_id
+    payload = json.dumps(payload_data,
                          separators=(",", ":")).encode()
     encoded = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
     signature = hmac.new(settings.api_key.encode(), encoded.encode(), hashlib.sha256).hexdigest()
@@ -35,6 +39,11 @@ def issue_session(member_id: str) -> str:
 
 
 def read_session(token: str) -> str | None:
+    claims = read_session_claims(token)
+    return claims.get("sub") if claims else None
+
+
+def read_session_claims(token: str) -> dict | None:
     try:
         encoded, signature = token.split(".", 1)
         expected = hmac.new(settings.api_key.encode(), encoded.encode(), hashlib.sha256).hexdigest()
@@ -44,6 +53,6 @@ def read_session(token: str) -> str | None:
         data = json.loads(payload)
         if data.get("exp", 0) < int(time.time()):
             return None
-        return data.get("sub")
+        return data
     except (ValueError, TypeError, json.JSONDecodeError):
         return None

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_api_key
-from app.models import (Attendance, CallLog, DailyTarget, Dispute, Event, Member,
+from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, Member,
                         Order, Payout, Team, TeamEntry, TeamMember, VoiceMessage)
 from app.routers.voice_security import issue_session, read_session, verify_pin
 
@@ -82,7 +82,7 @@ def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
         raise HTTPException(401, detail=f"PIN was not verified. Attempts remaining: {3 - member.pin_failures}.")
     member.pin_failures = 0
     _log(db, member.id, member.language, "verify", "verified")
-    token = issue_session(member.id)
+    token = issue_session(member.id, member.role)
     db.commit()
     return {"verified": True, "session_token": token, "expires_in_minutes": 30,
             "member_id": member.id, "role": member.role, "stub": False}
@@ -100,6 +100,7 @@ def message(member_id: str, topic: str, language: str = "en",
         text = _render_message(db, member, topic)
     db.add(VoiceMessage(member_id=member.id, topic=topic, language=language,
                         text=text, version=1))
+    db.add(AccessLog(who=member.id, what=f"voice_message:{topic}", when=datetime.utcnow()))
     _log(db, member.id, language, "message:" + topic, "spoken")
     db.commit()
     return {"member_id": member.id, "topic": topic, "language": language,

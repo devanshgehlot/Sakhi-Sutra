@@ -9,16 +9,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import require_api_key
+from app.dependencies import require_api_key, require_identity, require_roles
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
                         MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
                         TeamMember, Vote)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
 from app.seed import reset_seed
+from app.routers.voice_security import issue_session
+from app.routers.voice_security import read_session_claims
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
 
@@ -54,6 +56,18 @@ class SimulatePayload(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+@router.post("/auth/leader")
+def leader_session():
+    return {"session_token": issue_session("leader", "leader"), "role": "leader",
+            "expires_in_minutes": 30}
+
+
+@router.post("/auth/buyer")
+def buyer_session(order_id: str):
+    return {"session_token": issue_session("buyer", "buyer", order_id),
+            "role": "buyer", "order_id": order_id, "expires_in_minutes": 30}
+
+
 def append_ledger(db: Session, action: str, payload: dict):
     previous = db.query(LedgerEntry).order_by(LedgerEntry.seq.desc()).first()
     prev_hash = previous.hash if previous else ""
@@ -85,7 +99,8 @@ def stub(operation: str, **values):
 
 
 @router.post("/orders")
-def create_order(payload: OrderCreate, db: Session = Depends(get_db)):
+def create_order(payload: OrderCreate, db: Session = Depends(get_db),
+                 identity: dict = Depends(require_roles("leader"))):
     order_id = "order-new-001"
     order = Order(id=order_id, buyer=payload.buyer, item=payload.item, qty=payload.qty,
                   deadline_day=payload.deadline_day, materials_unit=payload.materials_unit)
@@ -100,10 +115,15 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/orders/{order_id}")
-def get_order(order_id: str, db: Session = Depends(get_db)):
+def get_order(order_id: str, db: Session = Depends(get_db),
+              identity: dict = Depends(require_identity)):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
+    if identity.get("role") == "buyer" and identity.get("order_id") != order_id:
+        raise HTTPException(403, detail="Buyer link is limited to its order")
+    if identity.get("role") not in {"leader", "buyer", "team_lead", "member"}:
+        raise HTTPException(403, detail="This role cannot view order details")
     costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
     offer_evaluation = evaluate_offer(offer=order.offer, qty=order.qty,
                                       floor_price=costing["floor_price"]) if order.offer is not None else None
@@ -115,7 +135,8 @@ def get_order(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/{order_id}/offer")
-def offer(order_id: str, payload: OfferPayload, db: Session = Depends(get_db)):
+def offer(order_id: str, payload: OfferPayload, db: Session = Depends(get_db),
+          identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -138,7 +159,8 @@ def offer(order_id: str, payload: OfferPayload, db: Session = Depends(get_db)):
 
 
 @router.get("/orders/{order_id}/cashflow")
-def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db)):
+def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db),
+             identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -151,7 +173,8 @@ def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db)):
 
 
 @router.post("/orders/{order_id}/cashflow")
-def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depends(get_db)):
+def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depends(get_db),
+                    identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -171,7 +194,8 @@ def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depen
 
 
 @router.put("/orders/{order_id}/rules")
-def set_rules(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def set_rules(order_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+              identity: dict = Depends(require_roles("leader"))):
     if not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
     current = db.get(Rule, order_id)
@@ -194,7 +218,8 @@ def set_rules(order_id: str, payload: GenericPayload, db: Session = Depends(get_
 
 
 @router.post("/orders/{order_id}/rules/lock")
-def lock_rules(order_id: str, db: Session = Depends(get_db)):
+def lock_rules(order_id: str, db: Session = Depends(get_db),
+               identity: dict = Depends(require_roles("leader"))):
     if not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
     current = db.get(Rule, order_id)
@@ -210,42 +235,64 @@ def lock_rules(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/votes")
-def create_vote(payload: GenericPayload, db: Session = Depends(get_db)):
+def create_vote(payload: GenericPayload, db: Session = Depends(get_db),
+                identity: dict = Depends(require_roles("leader"))):
     data = payload.data
     vote_type = data.get("type")
     if vote_type not in {"price_override", "rules", "loan_terms", "payout_approval", "batch_rejection"}:
         raise HTTPException(422, detail="Unsupported vote type")
     options = data.get("options", {})
-    cast = data.get("cast", [])
-    if not isinstance(cast, list):
-        raise HTTPException(422, detail="data.cast must be a list of votes")
+    if "cast" in data:
+        raise HTTPException(422, detail="Create the vote first, then each voter must call POST /api/votes/{vote_id}/cast with their session")
     order_id = data.get("order_id")
     if order_id and not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
-    rule = db.get(Rule, order_id) if order_id else None
-    quorum = (rule.data if rule else resolve_rules({})).get("quorum", {"leader": True, "members_min": 2})
-    try:
-        result = tally_vote(cast, quorum)
-    except ValueError as exc:
-        raise HTTPException(422, detail=str(exc)) from exc
     reason = data.get("reason")
     if vote_type == "price_override" and not reason:
         raise HTTPException(422, detail="Price override vote requires a reason")
     vote_id = str(uuid4())
-    vote = Vote(id=vote_id, order_id=order_id, type=vote_type, options=options, cast={"votes": cast, **result},
-                quorum_met=result["quorum_met"], reason=reason, passed=result["passed"])
+    vote = Vote(id=vote_id, order_id=order_id, type=vote_type, options=options,
+                cast={"votes": []}, quorum_met=False, reason=reason, passed=False)
     db.add(vote)
-    if result["passed"]:
-        append_ledger(db, "vote_passed", {"vote_id": vote_id, "order_id": order_id,
-                                            "type": vote_type, "reason": reason,
-                                            "result": result})
     db.commit()
     return {"id": vote_id, "order_id": order_id, "type": vote_type, "options": options,
-            "reason": reason, **result}
+            "reason": reason, "quorum_met": False, "passed": False}
+
+
+@router.post("/votes/{vote_id}/cast")
+def cast_vote(vote_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+              identity: dict = Depends(require_identity)):
+    vote = db.get(Vote, vote_id)
+    if not vote:
+        raise HTTPException(404, detail="Vote not found")
+    if vote.passed:
+        raise HTTPException(409, detail="Vote is already closed")
+    choice = payload.data.get("choice")
+    if not isinstance(choice, bool):
+        raise HTTPException(422, detail="data.choice must be true or false")
+    actor_id, role = identity.get("sub"), identity.get("role")
+    if role not in {"leader", "member", "team_lead"}:
+        raise HTTPException(403, detail="This role cannot vote")
+    cast = vote.cast.get("votes", [])
+    if any(row.get("actor_id") == actor_id for row in cast):
+        raise HTTPException(409, detail="This member has already voted")
+    cast.append({"actor_id": actor_id, "role": role, "choice": choice})
+    rule = db.get(Rule, vote.order_id) if vote.order_id else None
+    quorum = (rule.data if rule else resolve_rules({})).get("quorum", {"leader": True, "members_min": 2})
+    result = tally_vote(cast, quorum)
+    vote.cast = {"votes": cast, **result}
+    vote.quorum_met = result["quorum_met"]
+    vote.passed = result["passed"]
+    if vote.passed:
+        append_ledger(db, "vote_passed", {"vote_id": vote.id, "order_id": vote.order_id,
+            "type": vote.type, "reason": vote.reason, "result": result})
+    db.commit()
+    return {"id": vote.id, **result, "passed": vote.passed}
 
 
 @router.get("/votes/{vote_id}")
-def get_vote(vote_id: str, db: Session = Depends(get_db)):
+def get_vote(vote_id: str, db: Session = Depends(get_db),
+             identity: dict = Depends(require_roles("leader"))):
     vote = db.get(Vote, vote_id)
     if not vote:
         raise HTTPException(404, detail="Vote not found")
@@ -256,7 +303,8 @@ def get_vote(vote_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/{order_id}/offer/accept")
-def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                 identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -281,7 +329,8 @@ def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(g
 
 
 @router.post("/orders/{order_id}/teams/form")
-def form_teams(order_id: str, db: Session = Depends(get_db)):
+def form_teams(order_id: str, db: Session = Depends(get_db),
+               identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -322,7 +371,8 @@ def form_teams(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/{order_id}/teams/approve")
-def approve_teams(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def approve_teams(order_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                  identity: dict = Depends(require_roles("leader"))):
     if not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
     proposal = db.get(Proposal, payload.data.get("proposal_id"))
@@ -353,9 +403,12 @@ def approve_teams(order_id: str, payload: GenericPayload, db: Session = Depends(
 
 
 @router.get("/orders/{order_id}/targets")
-def targets(order_id: str, db: Session = Depends(get_db)):
+def targets(order_id: str, db: Session = Depends(get_db),
+            identity: dict = Depends(require_identity)):
     if not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
+    if identity.get("role") not in {"leader", "member", "team_lead"}:
+        raise HTTPException(403, detail="This role cannot read stage targets")
     stages = db.query(Stage).filter_by(order_id=order_id).all()
     ordered = {s.stage: s for s in stages}
     predecessor = {"stitching": "cutting", "finishing": "stitching"}
@@ -363,6 +416,9 @@ def targets(order_id: str, db: Session = Depends(get_db)):
     for stage in stages:
         team = db.query(Team).filter_by(order_id=order_id, stage=stage.stage).first()
         if not team:
+            continue
+        if identity.get("role") in {"member", "team_lead"} and not db.query(TeamMember).filter_by(
+                member_id=identity.get("sub"), team_id=team.id).first():
             continue
         entries = db.query(TeamEntry).filter_by(team_id=team.id, status="approved").all()
         approved = {}
@@ -401,7 +457,8 @@ def targets(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/attendance")
-def attendance(payload: GenericPayload, db: Session = Depends(get_db)):
+def attendance(payload: GenericPayload, db: Session = Depends(get_db),
+               identity: dict = Depends(require_roles("leader"))):
     data = payload.data
     member_id, team_id = data.get("member_id"), data.get("team_id")
     if not db.get(Team, team_id):
@@ -437,12 +494,20 @@ def attendance(payload: GenericPayload, db: Session = Depends(get_db)):
 
 
 @router.post("/team-entries")
-def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db)):
+def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db),
+               identity: dict = Depends(require_identity)):
     data = payload.data
     team_id = data.get("team_id")
     team = db.get(Team, team_id) if team_id else None
     if not team:
         raise HTTPException(422, detail="data.team_id must identify a team")
+    if identity.get("role") == "team_lead":
+        lead = db.query(TeamMember).filter_by(member_id=identity.get("sub"),
+            team_id=team_id, role="team_lead").first()
+        if not lead:
+            raise HTTPException(403, detail="Team lead session does not match this team")
+    elif identity.get("role") != "leader":
+        raise HTTPException(403, detail="Only the leader or that team's lead can submit counts")
     day, qty = data.get("day"), data.get("qty")
     if isinstance(day, bool) or not isinstance(day, int) or day < 1:
         raise HTTPException(422, detail="data.day must be a positive working day")
@@ -482,7 +547,8 @@ def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db)):
 
 
 @router.patch("/attendance/{entry_id}")
-def attendance_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def attendance_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
     row = db.get(Attendance, entry_id)
     if not row:
         raise HTTPException(404, detail="Attendance entry not found")
@@ -497,7 +563,8 @@ def attendance_decision(entry_id: str, payload: GenericPayload, db: Session = De
 
 
 @router.patch("/team-entries/{entry_id}")
-def team_entry_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def team_entry_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
     entry = db.get(TeamEntry, entry_id)
     if not entry:
         raise HTTPException(404, detail="Team entry not found")
@@ -513,11 +580,12 @@ def team_entry_decision(entry_id: str, payload: GenericPayload, db: Session = De
 
 
 @router.post("/quality-checks")
-def quality_check(payload: GenericPayload): return stub("quality_check", id="quality-001", **payload.data)
+def quality_check(payload: GenericPayload, identity: dict = Depends(require_roles("leader"))): return stub("quality_check", id="quality-001", **payload.data)
 
 
 @router.post("/orders/{order_id}/simulate-day")
-def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(get_db)):
+def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(get_db),
+                 identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -559,7 +627,8 @@ def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(
 
 
 @router.post("/orders/{order_id}/recovery/propose")
-def propose_recovery(order_id: str, db: Session = Depends(get_db)):
+def propose_recovery(order_id: str, db: Session = Depends(get_db),
+                     identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -602,11 +671,12 @@ def propose_recovery(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/orders/{order_id}/risk")
-def risk(order_id: str): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
+def risk(order_id: str, identity: dict = Depends(require_identity)): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
 
 
 @router.post("/proposals/{proposal_id}/approve")
-def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                     identity: dict = Depends(require_roles("leader"))):
     proposal = db.get(Proposal, proposal_id)
     if not proposal or proposal.status != "proposed":
         raise HTTPException(404, detail="Pending recovery proposal not found")
@@ -666,10 +736,18 @@ def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = De
 
 
 @router.get("/members/{member_id}/statement")
-def statement(member_id: str, db: Session = Depends(get_db)):
+def statement(member_id: str, db: Session = Depends(get_db),
+              identity: dict = Depends(require_identity)):
+    if identity.get("role") in {"member", "team_lead"} and identity.get("sub") != member_id:
+        raise HTTPException(403, detail="A member can only read her own statement")
+    if identity.get("role") not in {"member", "team_lead", "leader"}:
+        raise HTTPException(403, detail="This role cannot read wage statements")
+    db.add(AccessLog(who=identity.get("sub", "unknown"), what=f"statement:{member_id}", when=datetime.utcnow()))
     rows = db.query(Payout).filter_by(member_id=member_id).order_by(Payout.wage_run).all()
     if not rows:
+        db.commit()
         raise HTTPException(404, detail="No settlement statement exists for this member")
+    db.commit()
     return {"member_id": member_id, "statements": [{"payout_id": row.id,
         "wage_run": row.wage_run, "gross": row.gross, "retention": row.retention,
         "liability": row.liability, "net": row.net, "surplus_share": row.surplus_share,
@@ -678,7 +756,12 @@ def statement(member_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/members/{member_id}/statement/ack")
-def statement_ack(member_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def statement_ack(member_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                  identity: dict = Depends(require_identity)):
+    if identity.get("role") in {"member", "team_lead"} and identity.get("sub") != member_id:
+        raise HTTPException(403, detail="A member can only acknowledge her own statement")
+    if identity.get("role") not in {"member", "team_lead", "leader"}:
+        raise HTTPException(403, detail="This role cannot acknowledge payout lines")
     payout_id = payload.data.get("payout_id")
     payout = db.get(Payout, payout_id) if payout_id else db.query(Payout).filter_by(member_id=member_id).order_by(Payout.wage_run.desc()).first()
     if not payout or payout.member_id != member_id:
@@ -707,13 +790,18 @@ def statement_ack(member_id: str, payload: GenericPayload, db: Session = Depends
 
 
 @router.post("/disputes")
-def dispute(payload: GenericPayload, db: Session = Depends(get_db)):
+def dispute(payload: GenericPayload, db: Session = Depends(get_db),
+            identity: dict = Depends(require_identity)):
     payout_id = payload.data.get("payout_line_id")
     payout = db.get(Payout, payout_id) if payout_id else None
     if payout_id and not payout:
         raise HTTPException(404, detail="Payout line not found")
     dispute_id = str(uuid4())
     member_id = payload.data.get("member_id") or (payout.member_id if payout else None)
+    if identity.get("role") in {"member", "team_lead"} and identity.get("sub") != member_id:
+        raise HTTPException(403, detail="A member can only dispute her own payout")
+    if identity.get("role") not in {"member", "team_lead", "leader"}:
+        raise HTTPException(403, detail="This role cannot open payout disputes")
     row = Dispute(id=dispute_id, member_id=member_id, payout_line_id=payout_id,
                   voice_note=payload.data.get("voice_note", ""), status="open")
     db.add(row)
@@ -730,7 +818,8 @@ def dispute(payload: GenericPayload, db: Session = Depends(get_db)):
 
 @router.post("/orders/{order_id}/settlement/draft")
 def settlement_draft(order_id: str, payload: GenericPayload | None = None,
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db),
+                     identity: dict = Depends(require_roles("leader"))):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
@@ -816,7 +905,8 @@ def settlement_draft(order_id: str, payload: GenericPayload | None = None,
 
 
 @router.post("/orders/{order_id}/settlement/approve")
-def settlement_approve(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+def settlement_approve(order_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                       identity: dict = Depends(require_roles("leader"))):
     vote = db.get(Vote, payload.data.get("vote_id"))
     if not vote or vote.order_id != order_id or vote.type != "payout_approval" or not vote.passed:
         raise HTTPException(409, detail="A passed payout_approval vote for this order is required")
@@ -842,10 +932,15 @@ def settlement_approve(order_id: str, payload: GenericPayload, db: Session = Dep
 
 
 @router.post("/payouts/{payout_id}/receipt")
-def payout_receipt(payout_id: str, db: Session = Depends(get_db)):
+def payout_receipt(payout_id: str, db: Session = Depends(get_db),
+                   identity: dict = Depends(require_identity)):
     payout = db.get(Payout, payout_id)
     if not payout:
         raise HTTPException(404, detail="Payout line not found")
+    if identity.get("role") == "member" and identity.get("sub") != payout.member_id:
+        raise HTTPException(403, detail="A member can only confirm her own receipt")
+    if identity.get("role") not in {"leader", "member"}:
+        raise HTTPException(403, detail="This role cannot confirm payout receipt")
     if payout.status != "approved":
         raise HTTPException(409, detail="Only an approved, undisputed payout can be marked received")
     payout.status = "paid_confirmed"
@@ -858,17 +953,21 @@ def payout_receipt(payout_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/calls")
-def calls(): return stub("calls", calls=[])
+def calls(identity: dict = Depends(require_roles("leader"))): return stub("calls", calls=[])
 
 
 @router.get("/orders/{order_id}/report")
-def report(order_id: str, format: str = "xlsx"):
+def report(order_id: str, format: str = "xlsx", identity: dict = Depends(require_identity)):
     if format not in {"xlsx", "pdf"}: raise HTTPException(422, detail="format must be xlsx or pdf")
+    if identity.get("role") == "buyer" and identity.get("order_id") != order_id:
+        raise HTTPException(403, detail="Buyer link is limited to its order")
+    if identity.get("role") not in {"leader", "buyer"}:
+        raise HTTPException(403, detail="This role cannot access order reports")
     return stub("report", order_id=order_id, format=format, download_url=None, ledger_verify_url="/api/ledger/verify")
 
 
 @router.get("/ledger/verify")
-def verify_ledger(db: Session = Depends(get_db)):
+def verify_ledger(db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
     rows = db.query(LedgerEntry).order_by(LedgerEntry.seq).all()
     expected_prev = ""
     for entry in rows:
@@ -889,7 +988,8 @@ def verify_ledger(db: Session = Depends(get_db)):
 
 
 @router.post("/admin/tamper")
-def tamper(payload: GenericPayload, db: Session = Depends(get_db)):
+def tamper(payload: GenericPayload, db: Session = Depends(get_db),
+           identity: dict = Depends(require_roles("leader"))):
     seq = payload.data.get("seq", 1)
     if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
         raise HTTPException(422, detail="data.seq must be a positive sequence number")
@@ -903,5 +1003,5 @@ def tamper(payload: GenericPayload, db: Session = Depends(get_db)):
 
 
 @router.post("/admin/reset")
-def reset(db: Session = Depends(get_db)):
+def reset(db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
     return reset_seed(db)
