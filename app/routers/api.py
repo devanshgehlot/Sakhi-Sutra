@@ -601,15 +601,19 @@ def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = De
         team = db.get(Team, option.get("team_id"))
         if not team:
             raise HTTPException(422, detail="Recovery team was not found")
-        existing_ids = {row.member_id for row in db.query(TeamMember).filter_by(team_id=team.id).all()}
+        existing_rows = {row.member_id: row for row in db.query(TeamMember).filter_by(team_id=team.id).all()}
         for member_id in option.get("helpers", []):
-            if member_id in existing_ids:
-                continue
             has_skill = db.query(MemberSkill).filter_by(member_id=member_id, stage=team.stage).first()
             if not has_skill:
                 raise HTTPException(422, detail=f"Helper {member_id} does not have the required stage skill")
-            db.add(TeamMember(member_id=member_id, team_id=team.id, role="member",
-                from_day=order.current_day + 1, to_day=order.deadline_day, is_helper=True))
+            existing = existing_rows.get(member_id)
+            if existing:
+                existing.from_day = order.current_day + 1
+                existing.to_day = order.deadline_day
+                existing.is_helper = True
+            else:
+                db.add(TeamMember(member_id=member_id, team_id=team.id, role="member",
+                    from_day=order.current_day + 1, to_day=order.deadline_day, is_helper=True))
             affected.append(member_id)
     elif option.get("type") == "extend_deadline":
         extra_days = option.get("extra_days", 0)

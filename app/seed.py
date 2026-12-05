@@ -45,10 +45,12 @@ def reset_seed(db):
                      piece_rate=rate, start_day=start, end_day=end, base_daily_target=target))
         db.add(Team(id=team_id, order_id=order_id, stage=name))
         for member_id in people:
+            is_helper = member_id in {"5", "6"} and name == "stitching"
             db.add(TeamMember(member_id=member_id, team_id=team_id,
                                role="team_lead" if member_id == lead else "member",
-                               from_day=start, to_day=end,
-                               is_helper=member_id in {"5", "6"} and name == "stitching"))
+                               from_day=1 if is_helper else start,
+                               to_day=start - 1 if is_helper else end,
+                               is_helper=is_helper))
         for day in range(start, end + 1):
             db.add(DailyTarget(team_id=team_id, day=day, base_target=target,
                                carry_over=0, total_target=target, actual_approved=0))
