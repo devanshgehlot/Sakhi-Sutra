@@ -344,10 +344,11 @@ def targets(order_id: str, db: Session = Depends(get_db)):
         if prior and prior in ordered:
             prior_team = db.query(Team).filter_by(order_id=order_id, stage=prior).first()
             prior_entries = db.query(TeamEntry).filter_by(team_id=prior_team.id, status="approved").all() if prior_team else []
-            delivered = 0
             by_day = {}
             for entry in prior_entries:
                 by_day[entry.day] = by_day.get(entry.day, 0) + entry.qty
+            delivered = sum(qty for entry_day, qty in by_day.items()
+                            if entry_day < stage.start_day)
             for day in range(stage.start_day, stage.end_day + 1):
                 delivered += by_day.get(day, 0)
                 upstream_daily[day] = delivered
