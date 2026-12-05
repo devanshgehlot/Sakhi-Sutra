@@ -20,10 +20,10 @@ def score_candidate(*, skill: int, available: bool, defect_rate_pct: int,
         "fairness_debt": fair,
         "fairness_history_available": fairness_debt is not None,
     }
-    # Weighted formula from the contract; integer hundredths.
+    # Weighted formula from the contract, normalized to a 0..1 score.
     weighted = (40 * components["skill"] + 20 * components["availability"] +
                 20 * components["quality"] + 20 * fair)
-    return {"eligible": True, "score": weighted, "components": components}
+    return {"eligible": True, "score": weighted / 10000, "components": components}
 
 
 def make_daily_targets(*, start_day: int, end_day: int, base_target: int,

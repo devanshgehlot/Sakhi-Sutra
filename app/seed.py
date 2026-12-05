@@ -36,7 +36,7 @@ def reset_seed(db):
     ))
     stage_data = [
         ("cutting", 12, 1, 4, 50, ["7", "8"], "7"),
-        ("stitching", 70, 3, 10, 25, ["1", "2", "3", "4"], "2"),
+        ("stitching", 70, 3, 10, 25, ["1", "2", "3", "4", "5", "6"], "2"),
         ("finishing", 13, 5, 12, 25, ["9", "10"], "9"),
     ]
     for name, rate, start, end, target, people, lead in stage_data:
@@ -47,7 +47,8 @@ def reset_seed(db):
         for member_id in people:
             db.add(TeamMember(member_id=member_id, team_id=team_id,
                                role="team_lead" if member_id == lead else "member",
-                               from_day=start, to_day=end, is_helper=False))
+                               from_day=start, to_day=end,
+                               is_helper=member_id in {"5", "6"} and name == "stitching"))
         for day in range(start, end + 1):
             db.add(DailyTarget(team_id=team_id, day=day, base_target=target,
                                carry_over=0, total_target=target, actual_approved=0))
