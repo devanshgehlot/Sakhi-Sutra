@@ -1,0 +1,181 @@
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.dependencies import require_api_key
+from app.models import Order
+from app.seed import reset_seed
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+
+
+class OrderCreate(BaseModel):
+    buyer: str
+    item: str
+    qty: int = Field(gt=0)
+    deadline_day: int = Field(gt=0)
+    materials_unit: int = Field(default=145, ge=0)
+
+
+class GenericPayload(BaseModel):
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+def stub(operation: str, **values):
+    return {"stub": True, "operation": operation, **values}
+
+
+@router.post("/orders")
+def create_order(payload: OrderCreate, db: Session = Depends(get_db)):
+    order_id = "order-new-001"
+    order = Order(id=order_id, buyer=payload.buyer, item=payload.item, qty=payload.qty,
+                  deadline_day=payload.deadline_day, materials_unit=payload.materials_unit)
+    db.add(order)
+    db.commit()
+    return {"id": order_id, "buyer": payload.buyer, "item": payload.item, "qty": payload.qty,
+            "deadline_day": payload.deadline_day, "materials_unit": payload.materials_unit,
+            "costing": {"materials_unit": payload.materials_unit, "wages_unit": 95,
+                        "overhead_unit": 12, "floor_price": 252, "target_price": 285}, "stub": True}
+
+
+@router.get("/orders/{order_id}")
+def get_order(order_id: str, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    return {"id": order.id, "buyer": order.buyer, "item": order.item, "qty": order.qty,
+            "deadline_day": order.deadline_day, "current_day": order.current_day,
+            "status": order.status, "materials_unit": order.materials_unit, "offer": order.offer,
+            "quote": order.quote, "payment_terms": order.payment_terms, "checklist": order.checklist,
+            "costing": {"floor_price": 252, "target_price": 285}, "stub": True}
+
+
+@router.post("/orders/{order_id}/offer")
+def offer(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
+    return stub("evaluate_offer", order_id=order_id, profit_unit=-22, total=-4400,
+                status="loss", requires_override=True, loss={"unit": 22, "total": 4400})
+
+
+@router.get("/orders/{order_id}/cashflow")
+def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db)):
+    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
+    if terms not in {"A", "B", "custom"}: raise HTTPException(422, detail="terms must be A, B or custom")
+    return stub("cashflow", order_id=order_id, terms=terms, material_funding_gap=12200 if terms == "A" else 1000,
+                full_order_peak_gap=None, balance_series=[], suggestions=["negotiate_higher_advance", "supplier_credit", "group_loan_vote"])
+
+
+@router.put("/orders/{order_id}/rules")
+def set_rules(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
+    return stub("set_rules", order_id=order_id, rules=payload.data, locked=False)
+
+
+@router.post("/orders/{order_id}/rules/lock")
+def lock_rules(order_id: str, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
+    return stub("lock_rules", order_id=order_id, locked=True, locked_at="2026-01-01T00:00:00Z")
+
+
+@router.post("/votes")
+def create_vote(payload: GenericPayload): return stub("create_vote", id="vote-001", **payload.data)
+
+
+@router.get("/votes/{vote_id}")
+def get_vote(vote_id: str): return stub("get_vote", id=vote_id, type="price_override", quorum_met=False, passed=False, reason=None)
+
+
+@router.post("/orders/{order_id}/teams/form")
+def form_teams(order_id: str, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
+    return stub("form_teams", order_id=order_id, teams=[{"stage":"cutting","team_id":"team-cutting","members":["7","8"]},{"stage":"stitching","team_id":"team-stitching","members":["1","2","3","4"],"bench":["5","6"]},{"stage":"finishing","team_id":"team-finishing","members":["9","10"]}], requires_approval=True)
+
+
+@router.post("/orders/{order_id}/teams/approve")
+def approve_teams(order_id: str, payload: GenericPayload): return stub("approve_teams", order_id=order_id, approved=True, reason=payload.data.get("reason"))
+
+
+@router.get("/orders/{order_id}/targets")
+def targets(order_id: str): return stub("targets", order_id=order_id, targets=[{"team_id":"team-cutting","stage":"cutting","day":1,"base_target":50,"carry_over":0,"total_target":50,"actual_approved":0}])
+
+
+@router.post("/attendance")
+def attendance(payload: GenericPayload): return stub("attendance", id="attendance-001", status="provisional", source=payload.data.get("source", "leader"), flags=[])
+
+
+@router.post("/team-entries")
+def team_entry(payload: GenericPayload): return stub("team_entry", id="entry-001", status="provisional", source=payload.data.get("source", "leader"), flags=[])
+
+
+@router.patch("/attendance/{entry_id}")
+def attendance_decision(entry_id: str, payload: GenericPayload): return stub("attendance_decision", id=entry_id, status=payload.data.get("status", "approved"))
+
+
+@router.patch("/team-entries/{entry_id}")
+def team_entry_decision(entry_id: str, payload: GenericPayload): return stub("team_entry_decision", id=entry_id, status=payload.data.get("status", "approved"))
+
+
+@router.post("/quality-checks")
+def quality_check(payload: GenericPayload): return stub("quality_check", id="quality-001", **payload.data)
+
+
+@router.post("/orders/{order_id}/simulate-day")
+def simulate_day(order_id: str): return stub("simulate_day", order_id=order_id, current_day=6, events=[{"type":"shortfall_detected","team_id":"team-stitching"}])
+
+
+@router.get("/orders/{order_id}/risk")
+def risk(order_id: str): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
+
+
+@router.post("/proposals/{proposal_id}/approve")
+def approve_proposal(proposal_id: str, payload: GenericPayload): return stub("approve_proposal", id=proposal_id, status="approved", chosen=payload.data.get("chosen"), approval_id="approval-001")
+
+
+@router.get("/members/{member_id}/statement")
+def statement(member_id: str): return stub("statement", member_id=member_id, hours=40, gross=4000, retention=200, liability=0, net=3800, status="draft")
+
+
+@router.post("/members/{member_id}/statement/ack")
+def statement_ack(member_id: str, payload: GenericPayload): return stub("statement_ack", member_id=member_id, acknowledgement=payload.data.get("acknowledgement", "correct"), status="acknowledged")
+
+
+@router.post("/disputes")
+def dispute(payload: GenericPayload): return stub("dispute", id="dispute-001", status="open", payout_line_id=payload.data.get("payout_line_id"))
+
+
+@router.post("/orders/{order_id}/settlement/draft")
+def settlement_draft(order_id: str): return stub("settlement_draft", order_id=order_id, wage_run="week-1", stage_pools={"cutting":2400,"stitching":14000,"finishing":2600}, status="draft")
+
+
+@router.post("/orders/{order_id}/settlement/approve")
+def settlement_approve(order_id: str, payload: GenericPayload): return stub("settlement_approve", order_id=order_id, status="approved", approval_id="approval-settlement-001")
+
+
+@router.post("/payouts/{payout_id}/receipt")
+def payout_receipt(payout_id: str): return stub("payout_receipt", payout_id=payout_id, status="paid_confirmed")
+
+
+@router.get("/calls")
+def calls(): return stub("calls", calls=[])
+
+
+@router.get("/orders/{order_id}/report")
+def report(order_id: str, format: str = "xlsx"):
+    if format not in {"xlsx", "pdf"}: raise HTTPException(422, detail="format must be xlsx or pdf")
+    return stub("report", order_id=order_id, format=format, download_url=None, ledger_verify_url="/api/ledger/verify")
+
+
+@router.get("/ledger/verify")
+def verify_ledger(): return stub("ledger_verify", ok=True, first_broken_seq=None, entries_checked=0)
+
+
+@router.post("/admin/tamper")
+def tamper(payload: GenericPayload): return stub("tamper", changed_seq=payload.data.get("seq", 1), demo_only=True)
+
+
+@router.post("/admin/reset")
+def reset(db: Session = Depends(get_db)):
+    return reset_seed(db)

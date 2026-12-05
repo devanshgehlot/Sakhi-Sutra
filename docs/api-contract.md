@@ -1,0 +1,43 @@
+# Initial API contract (stubs)
+
+Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` and `/openapi/agent-tools.json`. Send `X-API-Key` with every route except `GET /health`.
+
+## Core `/api` routes
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/orders` | Create order |
+| GET | `/api/orders/{order_id}` | Read order and costing shape |
+| POST | `/api/orders/{order_id}/offer` | Offer evaluation / override requirement |
+| GET | `/api/orders/{order_id}/cashflow?terms=A\|B\|custom` | Funding plan |
+| PUT | `/api/orders/{order_id}/rules` | Set order rules |
+| POST | `/api/orders/{order_id}/rules/lock` | Lock rules |
+| POST, GET | `/api/votes`, `/api/votes/{vote_id}` | Create/read vote |
+| POST | `/api/orders/{order_id}/teams/form` | Propose teams |
+| POST | `/api/orders/{order_id}/teams/approve` | Approve team proposal |
+| GET | `/api/orders/{order_id}/targets` | Daily targets |
+| POST | `/api/attendance`, `/api/team-entries` | Record hours/count |
+| PATCH | `/api/attendance/{entry_id}`, `/api/team-entries/{entry_id}` | Confirm/reject entry |
+| POST | `/api/quality-checks` | Record quality check |
+| POST | `/api/orders/{order_id}/simulate-day` | Advance scripted day |
+| GET | `/api/orders/{order_id}/risk` | Team shortfall/risk |
+| GET | `/agent-tools/shortfall`; POST `/agent-tools/simulate-option` | Recovery Agent read/simulate tools |
+| POST | `/api/proposals/{proposal_id}/approve` | Leader approves proposal |
+| GET | `/api/members/{member_id}/statement`; POST `/api/members/{member_id}/statement/ack` | Statement and acknowledgement |
+| POST | `/api/disputes` | Open payout dispute |
+| POST | `/api/orders/{order_id}/settlement/draft`, `/api/orders/{order_id}/settlement/approve` | Draft / approve group settlement |
+| POST | `/api/payouts/{payout_id}/receipt` | Record receipt |
+| GET | `/api/calls` | Call log |
+| GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Report stub |
+| GET | `/api/ledger/verify`; POST `/api/admin/tamper`; POST `/api/admin/reset` | Ledger/admin stubs and seed reset |
+
+## Voice `/voice` routes
+
+`POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
+
+## Important implementation notes
+
+- OpenAPI uses JSON, snake_case, and string IDs. Money is whole-rupee integers.
+- Attendance currently stores hundredths of an hour as an integer; this avoids floating point and needs to be documented in the final contract before Person 3 consumes hour payloads.
+- The Section 5 sample lists six stitching-skilled members, four assigned plus Kavita and Savitri on the bench. This seed assigns the four core stitchers and leaves helpers unassigned until an approved recovery action.
+- This route layer is intentionally a first contract draft. The supplied handoff route list has no payload schemas for many operations; stub bodies use a generic `{ "data": {} }` envelope pending agreement with Persons 2 and 3.
