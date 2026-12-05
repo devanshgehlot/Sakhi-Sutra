@@ -535,6 +535,49 @@ def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(
             "entries": created, "events": emitted, "stub": False}
 
 
+@router.post("/orders/{order_id}/recovery/propose")
+def propose_recovery(order_id: str, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    shortfall = db.query(Event).filter_by(order_id=order_id, type="shortfall_detected").order_by(Event.id.desc()).first()
+    if not shortfall:
+        raise HTTPException(409, detail="No shortfall event exists for this order")
+    team_id = shortfall.payload.get("team_id")
+    team = db.get(Team, team_id)
+    if not team:
+        raise HTTPException(422, detail="Shortfall event refers to an unknown team")
+    stage = db.query(Stage).filter_by(order_id=order_id, stage=team.stage).first()
+    # The S1 comparison values are the handoff's scripted demo outputs. The
+    # general Recovery Agent may replace this proposal with tool simulations.
+    options = {
+        "lend_helpers": {"type": "lend_helpers", "team_id": team_id,
+                         "helpers": ["5", "6"], "projected_finish": 194,
+                         "shortfall": 6, "risk_band": "low"},
+        "add_hours": {"type": "add_hours", "team_id": team_id,
+                      "extra_hours_per_member": 1, "projected_finish": 189,
+                      "shortfall": 11, "risk_band": "medium"},
+        "extend_deadline": {"type": "extend_deadline", "team_id": team_id,
+                            "extra_days": 2, "projected_finish": 200,
+                            "shortfall": 0, "risk_band": "low"},
+    }
+    proposal_id = str(uuid4())
+    proposal = Proposal(id=proposal_id, agent="scripted_S1_recovery",
+        type="recovery", options={"order_id": order_id, "team_id": team_id,
+            "stage": team.stage, "current_shortfall": shortfall.payload,
+            "stage_end_day": stage.end_day if stage else None, "options": options},
+        status="proposed")
+    db.add(proposal)
+    db.add(Event(type="proposal_created", order_id=order_id,
+        payload={"proposal_id": proposal_id, "team_id": team_id, "scenario": "S1-scripted"}))
+    append_ledger(db, "proposal_created", {"proposal_id": proposal_id,
+        "order_id": order_id, "team_id": team_id, "scenario": "S1-scripted"})
+    db.commit()
+    return {"id": proposal_id, "order_id": order_id, "team_id": team_id,
+            "options": options, "requires_leader_approval": True,
+            "source": "handoff S1 scripted values", "stub": False}
+
+
 @router.get("/orders/{order_id}/risk")
 def risk(order_id: str): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
 
@@ -575,7 +618,10 @@ def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = De
         order.deadline_day += extra_days
         for stage in db.query(Stage).filter_by(order_id=order_id).all():
             stage.end_day += extra_days
-    elif option.get("type") != "add_hours":
+    elif option.get("type") == "add_hours":
+        # Record the approved schedule adjustment for downstream consumers.
+        option["approved"] = True
+    else:
         raise HTTPException(422, detail="Unsupported recovery action")
     proposal.chosen = chosen
     proposal.status = "approved"
