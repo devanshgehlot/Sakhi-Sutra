@@ -219,10 +219,15 @@ def open_dispute(payload: EntryRequest, member: Member = Depends(_session_member
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only dispute her own record")
     dispute_id = str(uuid4())
-    db.add(Dispute(id=dispute_id, member_id=member.id, payout_line_id=None,
+    team_row = db.query(TeamMember).filter_by(member_id=member.id).first()
+    team = db.get(Team, team_row.team_id) if team_row else None
+    db.add(Dispute(id=dispute_id, member_id=member.id,
+                   order_id=team.order_id if team else None, payout_line_id=None,
                    voice_note=payload.note or "", status="open"))
-    db.add(Event(type="dispute_opened", payload={"dispute_id": dispute_id, "member_id": member.id}))
-    _append_ledger(db, "dispute_opened", {"dispute_id": dispute_id, "member_id": member.id})
+    db.add(Event(type="dispute_opened", order_id=team.order_id if team else None,
+                 payload={"dispute_id": dispute_id, "member_id": member.id}))
+    _append_ledger(db, "dispute_opened", {"dispute_id": dispute_id,
+        "member_id": member.id, "order_id": team.order_id if team else None})
     _log(db, member.id, member.language, "dispute", "open")
     db.commit()
     return {"id": dispute_id, "member_id": member.id, "status": "open", "stub": False}

@@ -14,7 +14,7 @@ from app.engines.costing import compute_costing, evaluate_offer, recompute_mater
 from app.engines.cashflow import plan_cashflow
 from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
                         MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
-                        TeamMember, Vote)
+                        TeamMember, Vote, QualityCheck, ReliabilityRecord)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
@@ -580,7 +580,69 @@ def team_entry_decision(entry_id: str, payload: GenericPayload, db: Session = De
 
 
 @router.post("/quality-checks")
-def quality_check(payload: GenericPayload, identity: dict = Depends(require_roles("leader"))): return stub("quality_check", id="quality-001", **payload.data)
+def quality_check(payload: GenericPayload, db: Session = Depends(get_db),
+                  identity: dict = Depends(require_roles("leader"))):
+    data = payload.data
+    team = db.get(Team, data.get("team_id"))
+    if not team:
+        raise HTTPException(422, detail="data.team_id must identify a team")
+    sample_size, defects = data.get("sample_size"), data.get("defects")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (sample_size, defects)):
+        raise HTTPException(422, detail="sample_size and defects must be non-negative integers")
+    if defects > sample_size:
+        raise HTTPException(422, detail="defects cannot exceed sample_size")
+    check_id = str(uuid4())
+    row = QualityCheck(id=check_id, team_id=team.id, day=data.get("day", 1),
+        sample_size=sample_size, defects=defects, defect_tag=data.get("defect_tag"),
+        cause_code=data.get("cause_code"), photo_url=data.get("photo_url"),
+        first_article=bool(data.get("first_article", False)), decided_by=identity.get("sub"))
+    db.add(row)
+    append_ledger(db, "quality_check_recorded", {"check_id": check_id, "team_id": team.id,
+        "sample_size": sample_size, "defects": defects, "cause_code": row.cause_code})
+    db.commit()
+    return {"id": check_id, "team_id": team.id, "sample_size": sample_size,
+            "defects": defects, "stub": False}
+
+
+@router.post("/orders/{order_id}/reliability")
+def record_reliability(order_id: str, payload: GenericPayload, db: Session = Depends(get_db),
+                       identity: dict = Depends(require_roles("leader"))):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    outcome = payload.data.get("delivered_on_time")
+    if not isinstance(outcome, bool):
+        raise HTTPException(422, detail="data.delivered_on_time must be true or false")
+    row = db.get(ReliabilityRecord, order_id)
+    if row and row.recorded_at:
+        raise HTTPException(409, detail="Reliability outcome has already been recorded for this order")
+    db.add(ReliabilityRecord(order_id=order_id, delivered_on_time=outcome,
+        source="leader", note=payload.data.get("note"), recorded_at=datetime.utcnow()))
+    order.status = "delivered"
+    append_ledger(db, "delivery_outcome_recorded", {"order_id": order_id,
+        "delivered_on_time": outcome, "source": "leader"})
+    db.commit()
+    return {"order_id": order_id, "delivered_on_time": outcome, "recorded": True}
+
+
+@router.get("/reliability")
+def reliability(db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
+    orders = db.query(ReliabilityRecord).all()
+    on_time = sum(row.delivered_on_time for row in orders)
+    checks = db.query(QualityCheck).all()
+    sampled = sum(row.sample_size for row in checks)
+    rejects = sum(row.defects for row in checks)
+    disputes = db.query(Dispute).filter(Dispute.order_id.is_not(None)).all()
+    total_orders = db.query(Order).count()
+    return {
+        "on_time_delivery": {"measured": bool(orders), "on_time_orders": on_time,
+            "completed_orders": len(orders), "percent": round(on_time * 100 / len(orders), 1) if orders else None},
+        "rejection_rate": {"measured": sampled > 0, "rejected_samples": rejects,
+            "sampled_pieces": sampled, "percent": round(rejects * 100 / sampled, 1) if sampled else None},
+        "disputes_per_order": {"measured": total_orders > 0, "disputes": len(disputes),
+            "orders": total_orders, "rate": round(len(disputes) / total_orders, 2) if total_orders else None},
+        "stub": False,
+    }
 
 
 @router.post("/orders/{order_id}/simulate-day")
@@ -770,7 +832,8 @@ def statement_ack(member_id: str, payload: GenericPayload, db: Session = Depends
     if acknowledgement not in {"correct", "something_wrong"}:
         raise HTTPException(422, detail="acknowledgement must be correct or something_wrong")
     if acknowledgement == "something_wrong":
-        dispute = Dispute(id=str(uuid4()), member_id=member_id, payout_line_id=payout.id,
+        order_id = payout.wage_run.split("-week-", 1)[0] if "-week-" in payout.wage_run else None
+        dispute = Dispute(id=str(uuid4()), member_id=member_id, order_id=order_id, payout_line_id=payout.id,
                           voice_note=payload.data.get("note", ""), status="open")
         db.add(dispute)
         payout.status = "paused_dispute"
@@ -802,7 +865,9 @@ def dispute(payload: GenericPayload, db: Session = Depends(get_db),
         raise HTTPException(403, detail="A member can only dispute her own payout")
     if identity.get("role") not in {"member", "team_lead", "leader"}:
         raise HTTPException(403, detail="This role cannot open payout disputes")
-    row = Dispute(id=dispute_id, member_id=member_id, payout_line_id=payout_id,
+    order_id = (payout.wage_run.split("-week-", 1)[0] if payout and "-week-" in payout.wage_run
+                else payload.data.get("order_id"))
+    row = Dispute(id=dispute_id, member_id=member_id, order_id=order_id, payout_line_id=payout_id,
                   voice_note=payload.data.get("voice_note", ""), status="open")
     db.add(row)
     if payout:

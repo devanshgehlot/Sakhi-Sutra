@@ -187,6 +187,7 @@ class Dispute(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     payout_line_id: Mapped[str | None] = mapped_column(ForeignKey("payouts.id"), nullable=True, index=True)
     member_id: Mapped[str | None] = mapped_column(ForeignKey("members.id"), nullable=True, index=True)
+    order_id: Mapped[str | None] = mapped_column(ForeignKey("orders.id"), nullable=True, index=True)
     voice_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String, default="open")
 
@@ -258,3 +259,12 @@ class AccessLog(Base):
     who: Mapped[str] = mapped_column(String)
     what: Mapped[str] = mapped_column(String)
     when: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ReliabilityRecord(Base):
+    __tablename__ = "reliability_records"
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), primary_key=True)
+    delivered_on_time: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    source: Mapped[str] = mapped_column(String, default="leader")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
