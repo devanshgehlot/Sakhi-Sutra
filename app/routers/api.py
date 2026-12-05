@@ -12,8 +12,10 @@ from app.database import get_db
 from app.dependencies import require_api_key
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import LedgerEntry, Order, Rule, Vote
+from app.models import (DailyTarget, FairnessHistory, LedgerEntry, MemberSkill, Order,
+                        Proposal, Rule, Stage, Team, TeamEntry, TeamMember, Vote)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
+from app.engines.teams import make_daily_targets, score_candidate
 from app.seed import reset_seed
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
@@ -251,16 +253,121 @@ def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(g
 
 @router.post("/orders/{order_id}/teams/form")
 def form_teams(order_id: str, db: Session = Depends(get_db)):
-    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
-    return stub("form_teams", order_id=order_id, teams=[{"stage":"cutting","team_id":"team-cutting","members":["7","8"]},{"stage":"stitching","team_id":"team-stitching","members":["1","2","3","4"],"bench":["5","6"]},{"stage":"finishing","team_id":"team-finishing","members":["9","10"]}], requires_approval=True)
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    stages = db.query(Stage).filter_by(order_id=order_id).all()
+    teams_result = []
+    for stage in sorted(stages, key=lambda s: (-(s.piece_rate * s.qty), s.stage)):
+        team = db.query(Team).filter_by(order_id=order_id, stage=stage.stage).first()
+        rows = db.query(TeamMember).filter_by(team_id=team.id).all() if team else []
+        assigned = [r.member_id for r in rows if not r.is_helper]
+        helpers = [r.member_id for r in rows if r.is_helper]
+        candidates = db.query(MemberSkill).filter_by(stage=stage.stage).all()
+        candidate_scores = []
+        for candidate in candidates:
+            historical = db.query(FairnessHistory).filter_by(member_id=candidate.member_id).order_by(
+                FairnessHistory.id.desc()).limit(3).all()
+            # Entitled value shares do not exist in the current contract rows;
+            # do not invent a numeric debt from received rupees alone.
+            debt = None if not historical else None
+            result = score_candidate(skill=100 if candidate.skill_level > 0 else 0,
+                                     available=True, defect_rate_pct=candidate.defect_rate,
+                                     fairness_debt=debt)
+            candidate_scores.append({"member_id": candidate.member_id, **result})
+        teams_result.append({"stage": stage.stage, "team_id": team.id if team else None,
+            "members": assigned, "bench": helpers,
+            "stage_value": stage.piece_rate * stage.qty,
+            "score_components": candidate_scores,
+            "fairness_rotation": {"status": "historical_entitlements_not_recorded",
+                                  "debt_used": 0}})
+    proposal_id = str(uuid4())
+    proposal = Proposal(id=proposal_id, agent="deterministic_team_engine", type="team_formation",
+                        options={"teams": teams_result}, status="awaiting_approval")
+    db.add(proposal)
+    append_ledger(db, "team_formation_proposed", {"order_id": order_id,
+                                                    "proposal_id": proposal_id})
+    db.commit()
+    return {"order_id": order_id, "proposal_id": proposal_id, "teams": teams_result,
+            "requires_approval": True, "stub": False}
 
 
 @router.post("/orders/{order_id}/teams/approve")
-def approve_teams(order_id: str, payload: GenericPayload): return stub("approve_teams", order_id=order_id, approved=True, reason=payload.data.get("reason"))
+def approve_teams(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    proposal = db.get(Proposal, payload.data.get("proposal_id"))
+    if not proposal or proposal.type != "team_formation" or proposal.status != "awaiting_approval":
+        raise HTTPException(404, detail="Pending team proposal not found")
+    reason = payload.data.get("reason")
+    proposed = proposal.options["teams"]
+    overrides = payload.data.get("teams")
+    if overrides is not None and not reason:
+        raise HTTPException(422, detail="Leader override requires a reason")
+    chosen = overrides or proposed
+    for item in chosen:
+        team = db.query(Team).filter_by(order_id=order_id, stage=item["stage"]).first()
+        if not team:
+            raise HTTPException(422, detail=f"Unknown stage {item['stage']}")
+        db.query(TeamMember).filter_by(team_id=team.id).delete()
+        for member_id in item.get("members", []) + item.get("bench", []):
+            is_helper = member_id in item.get("bench", [])
+            db.add(TeamMember(member_id=member_id, team_id=team.id,
+                role="member", from_day=1, to_day=12, is_helper=is_helper))
+    proposal.status = "approved"
+    proposal.chosen = "leader_override" if overrides is not None else "proposed"
+    append_ledger(db, "team_formation_approved", {"order_id": order_id,
+        "proposal_id": proposal.id, "reason": reason, "override": overrides is not None})
+    db.commit()
+    return {"order_id": order_id, "proposal_id": proposal.id, "approved": True,
+            "override": overrides is not None, "reason": reason}
 
 
 @router.get("/orders/{order_id}/targets")
-def targets(order_id: str): return stub("targets", order_id=order_id, targets=[{"team_id":"team-cutting","stage":"cutting","day":1,"base_target":50,"carry_over":0,"total_target":50,"actual_approved":0}])
+def targets(order_id: str, db: Session = Depends(get_db)):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    stages = db.query(Stage).filter_by(order_id=order_id).all()
+    ordered = {s.stage: s for s in stages}
+    predecessor = {"stitching": "cutting", "finishing": "stitching"}
+    response = []
+    for stage in stages:
+        team = db.query(Team).filter_by(order_id=order_id, stage=stage.stage).first()
+        if not team:
+            continue
+        entries = db.query(TeamEntry).filter_by(team_id=team.id, status="approved").all()
+        approved = {}
+        for entry in entries:
+            approved[entry.day] = approved.get(entry.day, 0) + entry.qty
+        upstream_daily = {}
+        prior = predecessor.get(stage.stage)
+        if prior and prior in ordered:
+            prior_team = db.query(Team).filter_by(order_id=order_id, stage=prior).first()
+            prior_entries = db.query(TeamEntry).filter_by(team_id=prior_team.id, status="approved").all() if prior_team else []
+            delivered = 0
+            by_day = {}
+            for entry in prior_entries:
+                by_day[entry.day] = by_day.get(entry.day, 0) + entry.qty
+            for day in range(stage.start_day, stage.end_day + 1):
+                delivered += by_day.get(day, 0)
+                upstream_daily[day] = delivered
+        rows = make_daily_targets(start_day=stage.start_day, end_day=stage.end_day,
+            base_target=stage.base_daily_target, approved_counts=approved,
+            upstream_counts=upstream_daily, prior_stage=prior is not None)
+        for row in rows:
+            stored = db.query(DailyTarget).filter_by(team_id=team.id, day=row["day"]).first()
+            if stored:
+                stored.base_target = row["base_target"]
+                stored.carry_over = row["carry_over"]
+                stored.total_target = row["total_target"]
+                stored.actual_approved = row["actual_approved"]
+            else:
+                db.add(DailyTarget(team_id=team.id, day=row["day"],
+                    base_target=row["base_target"], carry_over=row["carry_over"],
+                    total_target=row["total_target"], actual_approved=row["actual_approved"]))
+        response.extend({"team_id": team.id, "stage": stage.stage, **row} for row in rows)
+    db.commit()
+    return {"order_id": order_id, "targets": response, "stub": False}
 
 
 @router.post("/attendance")
