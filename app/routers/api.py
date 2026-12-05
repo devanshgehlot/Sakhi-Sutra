@@ -12,7 +12,7 @@ from app.database import get_db
 from app.dependencies import require_api_key
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (DailyTarget, FairnessHistory, LedgerEntry, MemberSkill, Order,
+from app.models import (Attendance, DailyTarget, Event, FairnessHistory, LedgerEntry, MemberSkill, Order,
                         Proposal, Rule, Stage, Team, TeamEntry, TeamMember, Vote)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
@@ -46,6 +46,10 @@ class CashflowPayload(BaseModel):
 
 class TeamEntryPayload(BaseModel):
     data: dict[str, Any]
+
+
+class SimulatePayload(BaseModel):
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 def append_ledger(db: Session, action: str, payload: dict):
@@ -376,7 +380,39 @@ def targets(order_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/attendance")
-def attendance(payload: GenericPayload): return stub("attendance", id="attendance-001", status="provisional", source=payload.data.get("source", "leader"), flags=[])
+def attendance(payload: GenericPayload, db: Session = Depends(get_db)):
+    data = payload.data
+    member_id, team_id = data.get("member_id"), data.get("team_id")
+    if not db.get(Team, team_id):
+        raise HTTPException(422, detail="data.team_id must identify a team")
+    hours = data.get("hours")
+    if isinstance(hours, bool) or not isinstance(hours, int) or hours < 0:
+        raise HTTPException(422, detail="data.hours must be a non-negative integer in hundredths of an hour")
+    day = data.get("day")
+    if isinstance(day, bool) or not isinstance(day, int) or day < 1:
+        raise HTTPException(422, detail="data.day must be a positive working day")
+    source = data.get("source", "leader")
+    if source not in {"call", "leader"}:
+        raise HTTPException(422, detail="data.source must be call or leader")
+    flags = []
+    if hours > 600:
+        flags.append("please re-check: hours exceed the 6-hour daily cap")
+    existing = db.query(Attendance).filter_by(member_id=member_id, team_id=team_id, day=day).first()
+    if existing:
+        raise HTTPException(409, detail="Attendance already exists for this member, team, and day")
+    attendance_id = str(uuid4())
+    row = Attendance(id=attendance_id, member_id=member_id, team_id=team_id, day=day,
+        hours=hours, source=source, status="provisional", flags={"messages": flags})
+    db.add(row)
+    db.add(Event(type="attendance_logged", order_id=db.get(Team, team_id).order_id,
+                 payload={"attendance_id": attendance_id, "team_id": team_id, "member_id": member_id,
+                          "day": day, "hours": hours, "flags": flags}))
+    append_ledger(db, "attendance_logged", {"attendance_id": attendance_id,
+        "member_id": member_id, "team_id": team_id, "day": day, "hours": hours, "source": source})
+    db.commit()
+    return {"id": attendance_id, "member_id": member_id, "team_id": team_id,
+            "day": day, "hours": hours, "source": source, "status": "provisional",
+            "flags": flags, "stub": False}
 
 
 @router.post("/team-entries")
@@ -406,13 +442,35 @@ def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db)):
         reported_by=str(data.get("reported_by", "leader")), source=source,
         photo_url=data.get("photo_url"), status="provisional", flags={}, idempotency_key=key)
     db.add(entry)
+    recent = db.query(TeamEntry).filter_by(team_id=team_id, status="approved").order_by(TeamEntry.day.desc()).limit(3).all()
+    normal_rate = (sum(row.qty for row in recent) / len(recent)) if recent else None
+    flags = []
+    if normal_rate is not None and qty > normal_rate * 3:
+        flags.append("please re-check: count is more than three times the recent rate")
+    if not data.get("photo_url"):
+        flags.append("please re-check: no photo attached")
+    entry.flags = {"messages": flags}
+    db.add(Event(type="team_count_reported", order_id=team.order_id,
+                 payload={"entry_id": entry_id, "team_id": team_id, "day": day,
+                          "qty": qty, "source": source, "flags": flags}))
     db.commit()
     return {"id": entry_id, "team_id": team_id, "day": day, "qty": qty,
-            "source": source, "status": "provisional", "flags": [], "stub": False}
+            "source": source, "status": "provisional", "flags": flags, "stub": False}
 
 
 @router.patch("/attendance/{entry_id}")
-def attendance_decision(entry_id: str, payload: GenericPayload): return stub("attendance_decision", id=entry_id, status=payload.data.get("status", "approved"))
+def attendance_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    row = db.get(Attendance, entry_id)
+    if not row:
+        raise HTTPException(404, detail="Attendance entry not found")
+    status = payload.data.get("status")
+    if status not in {"approved", "rejected"}:
+        raise HTTPException(422, detail="data.status must be approved or rejected")
+    row.status = status
+    append_ledger(db, "attendance_" + status, {"attendance_id": entry_id,
+        "member_id": row.member_id, "team_id": row.team_id, "day": row.day})
+    db.commit()
+    return {"id": row.id, "member_id": row.member_id, "status": row.status, "stub": False}
 
 
 @router.patch("/team-entries/{entry_id}")
@@ -436,7 +494,45 @@ def quality_check(payload: GenericPayload): return stub("quality_check", id="qua
 
 
 @router.post("/orders/{order_id}/simulate-day")
-def simulate_day(order_id: str): return stub("simulate_day", order_id=order_id, current_day=6, events=[{"type":"shortfall_detected","team_id":"team-stitching"}])
+def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    if order.current_day >= order.deadline_day:
+        raise HTTPException(409, detail="Order is already at its deadline")
+    day = order.current_day + 1
+    scenario = payload.data.get("scenario", "")
+    created = []
+    if scenario not in {"", "S1", "S2", "S3", "S4"}:
+        raise HTTPException(422, detail="scenario must be S1, S2, S3, S4, or omitted")
+    if scenario == "S1" and 3 <= day <= 6:
+        qty = {3: 22, 4: 20, 5: 21, 6: 21}[day]
+        team = db.query(Team).filter_by(order_id=order_id, stage="stitching").first()
+        key = f"{order_id}-S1-stitching-day-{day}"
+        if team and not db.query(TeamEntry).filter_by(idempotency_key=key).first():
+            row = TeamEntry(id=str(uuid4()), team_id=team.id, day=day, qty=qty,
+                reported_by="simulate-day", source="leader", status="approved",
+                flags={"scenario": "S1"}, idempotency_key=key)
+            db.add(row)
+            created.append({"team_id": team.id, "day": day, "qty": qty, "status": "approved"})
+    order.current_day = day
+    event = Event(type="day_closed", order_id=order_id,
+                  payload={"day": day, "scenario": scenario or None, "entries": created})
+    db.add(event)
+    emitted = [{"type": "day_closed", "day": day}]
+    if scenario == "S1" and day == 6:
+        shortfall_event = Event(type="shortfall_detected", order_id=order_id,
+            payload={"team_id": "team-stitching", "approved_total": 84,
+                     "projected_finish": 162, "shortfall": 38, "risk_band": "high",
+                     "scenario": "S1-scripted"})
+        db.add(shortfall_event)
+        emitted.append({"type": "shortfall_detected", "team_id": "team-stitching",
+                       "projected_finish": 162, "shortfall": 38, "risk_band": "high"})
+    append_ledger(db, "day_closed", {"order_id": order_id, "day": day,
+        "scenario": scenario or None, "entries": created})
+    db.commit()
+    return {"order_id": order_id, "current_day": day, "scenario": scenario or None,
+            "entries": created, "events": emitted, "stub": False}
 
 
 @router.get("/orders/{order_id}/risk")
@@ -444,7 +540,56 @@ def risk(order_id: str): return stub("risk", order_id=order_id, teams=[{"team_id
 
 
 @router.post("/proposals/{proposal_id}/approve")
-def approve_proposal(proposal_id: str, payload: GenericPayload): return stub("approve_proposal", id=proposal_id, status="approved", chosen=payload.data.get("chosen"), approval_id="approval-001")
+def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    proposal = db.get(Proposal, proposal_id)
+    if not proposal or proposal.status != "proposed":
+        raise HTTPException(404, detail="Pending recovery proposal not found")
+    order_id = proposal.options.get("order_id")
+    order = db.get(Order, order_id) if order_id else None
+    if not order:
+        raise HTTPException(422, detail="Recovery proposal has no valid order_id")
+    chosen = payload.data.get("chosen")
+    if chosen not in proposal.options.get("options", {}):
+        raise HTTPException(422, detail="chosen must identify one of the proposed options")
+    option = proposal.options["options"][chosen]
+    approval_id = str(uuid4())
+    affected = []
+    if option.get("type") == "lend_helpers":
+        team = db.get(Team, option.get("team_id"))
+        if not team:
+            raise HTTPException(422, detail="Recovery team was not found")
+        existing_ids = {row.member_id for row in db.query(TeamMember).filter_by(team_id=team.id).all()}
+        for member_id in option.get("helpers", []):
+            if member_id in existing_ids:
+                continue
+            has_skill = db.query(MemberSkill).filter_by(member_id=member_id, stage=team.stage).first()
+            if not has_skill:
+                raise HTTPException(422, detail=f"Helper {member_id} does not have the required stage skill")
+            db.add(TeamMember(member_id=member_id, team_id=team.id, role="member",
+                from_day=order.current_day + 1, to_day=order.deadline_day, is_helper=True))
+            affected.append(member_id)
+    elif option.get("type") == "extend_deadline":
+        extra_days = option.get("extra_days", 0)
+        if not isinstance(extra_days, int) or extra_days < 1:
+            raise HTTPException(422, detail="extend_deadline requires positive extra_days")
+        order.deadline_day += extra_days
+        for stage in db.query(Stage).filter_by(order_id=order_id).all():
+            stage.end_day += extra_days
+    elif option.get("type") != "add_hours":
+        raise HTTPException(422, detail="Unsupported recovery action")
+    proposal.chosen = chosen
+    proposal.status = "approved"
+    proposal.approval_id = approval_id
+    event = Event(type="proposal_approved", order_id=order_id,
+                  payload={"proposal_id": proposal_id, "approval_id": approval_id,
+                           "chosen": chosen, "helpers_added": affected})
+    db.add(event)
+    append_ledger(db, "proposal_approved", {"proposal_id": proposal_id,
+        "approval_id": approval_id, "order_id": order_id, "chosen": chosen,
+        "helpers_added": affected})
+    db.commit()
+    return {"id": proposal_id, "status": "approved", "chosen": chosen,
+            "approval_id": approval_id, "helpers_added": affected, "stub": False}
 
 
 @router.get("/members/{member_id}/statement")
