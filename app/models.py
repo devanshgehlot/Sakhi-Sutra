@@ -178,6 +178,7 @@ class Payout(Base):
     retention: Mapped[int] = mapped_column(Integer, default=0)
     liability: Mapped[int] = mapped_column(Integer, default=0)
     net: Mapped[int] = mapped_column(Integer, default=0)
+    surplus_share: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String, default="draft")
 
 

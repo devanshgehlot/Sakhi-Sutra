@@ -12,10 +12,12 @@ from app.database import get_db
 from app.dependencies import require_api_key
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (Attendance, DailyTarget, Event, FairnessHistory, LedgerEntry, MemberSkill, Order,
-                        Proposal, Rule, Stage, Team, TeamEntry, TeamMember, Vote)
+from app.models import (Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+                        MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
+                        TeamMember, Vote)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
+from app.engines.settlement import apportion, split_stage_pool
 from app.seed import reset_seed
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
@@ -643,27 +645,195 @@ def approve_proposal(proposal_id: str, payload: GenericPayload, db: Session = De
 
 
 @router.get("/members/{member_id}/statement")
-def statement(member_id: str): return stub("statement", member_id=member_id, hours=40, gross=4000, retention=200, liability=0, net=3800, status="draft")
+def statement(member_id: str, db: Session = Depends(get_db)):
+    rows = db.query(Payout).filter_by(member_id=member_id).order_by(Payout.wage_run).all()
+    if not rows:
+        raise HTTPException(404, detail="No settlement statement exists for this member")
+    return {"member_id": member_id, "statements": [{"payout_id": row.id,
+        "wage_run": row.wage_run, "gross": row.gross, "retention": row.retention,
+        "liability": row.liability, "net": row.net, "surplus_share": row.surplus_share,
+        "status": row.status}
+        for row in rows], "stub": False}
 
 
 @router.post("/members/{member_id}/statement/ack")
-def statement_ack(member_id: str, payload: GenericPayload): return stub("statement_ack", member_id=member_id, acknowledgement=payload.data.get("acknowledgement", "correct"), status="acknowledged")
+def statement_ack(member_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    payout_id = payload.data.get("payout_id")
+    payout = db.get(Payout, payout_id) if payout_id else db.query(Payout).filter_by(member_id=member_id).order_by(Payout.wage_run.desc()).first()
+    if not payout or payout.member_id != member_id:
+        raise HTTPException(404, detail="Payout line not found for this member")
+    acknowledgement = payload.data.get("acknowledgement")
+    if acknowledgement not in {"correct", "something_wrong"}:
+        raise HTTPException(422, detail="acknowledgement must be correct or something_wrong")
+    if acknowledgement == "something_wrong":
+        dispute = Dispute(id=str(uuid4()), member_id=member_id, payout_line_id=payout.id,
+                          voice_note=payload.data.get("note", ""), status="open")
+        db.add(dispute)
+        payout.status = "paused_dispute"
+        db.add(Event(type="dispute_opened", payload={"dispute_id": dispute.id,
+            "payout_id": payout.id, "member_id": member_id}))
+        result_status = "disputed"
+    else:
+        if payout.status == "draft":
+            payout.status = "acknowledged"
+        result_status = payout.status
+    _log_payload = {"member_id": member_id, "payout_id": payout.id,
+                    "acknowledgement": acknowledgement}
+    append_ledger(db, "statement_acknowledged", _log_payload)
+    db.commit()
+    return {"member_id": member_id, "payout_id": payout.id,
+            "acknowledgement": acknowledgement, "status": result_status, "stub": False}
 
 
 @router.post("/disputes")
-def dispute(payload: GenericPayload): return stub("dispute", id="dispute-001", status="open", payout_line_id=payload.data.get("payout_line_id"))
+def dispute(payload: GenericPayload, db: Session = Depends(get_db)):
+    payout_id = payload.data.get("payout_line_id")
+    payout = db.get(Payout, payout_id) if payout_id else None
+    if payout_id and not payout:
+        raise HTTPException(404, detail="Payout line not found")
+    dispute_id = str(uuid4())
+    member_id = payload.data.get("member_id") or (payout.member_id if payout else None)
+    row = Dispute(id=dispute_id, member_id=member_id, payout_line_id=payout_id,
+                  voice_note=payload.data.get("voice_note", ""), status="open")
+    db.add(row)
+    if payout:
+        payout.status = "paused_dispute"
+    db.add(Event(type="dispute_opened", payload={"dispute_id": dispute_id,
+        "payout_line_id": payout_id, "member_id": member_id}))
+    append_ledger(db, "dispute_opened", {"dispute_id": dispute_id,
+        "payout_line_id": payout_id, "member_id": member_id})
+    db.commit()
+    return {"id": dispute_id, "status": "open", "payout_line_id": payout_id,
+            "member_id": member_id, "stub": False}
 
 
 @router.post("/orders/{order_id}/settlement/draft")
-def settlement_draft(order_id: str): return stub("settlement_draft", order_id=order_id, wage_run="week-1", stage_pools={"cutting":2400,"stitching":14000,"finishing":2600}, status="draft")
+def settlement_draft(order_id: str, payload: GenericPayload | None = None,
+                     db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    rules = db.get(Rule, order_id)
+    if not rules or not rules.locked_at:
+        raise HTTPException(409, detail="Lock order rules before drafting settlement")
+    wage_run = f"{order_id}-week-{max(1, (order.current_day + 6) // 7)}"
+    prior = db.query(Payout).filter(Payout.wage_run == wage_run).all()
+    if prior:
+        return {"order_id": order_id, "wage_run": wage_run,
+            "stage_pools": db.query(Event).filter_by(order_id=order_id, type="wage_run").order_by(Event.id.desc()).first().payload.get("stage_pools", {}),
+            "payouts": [{"id": p.id, "member_id": p.member_id, "gross": p.gross,
+                "retention": p.retention, "liability": p.liability, "net": p.net,
+                "surplus_share": p.surplus_share, "status": p.status} for p in prior],
+            "status": "draft", "stub": False}
+    stages = db.query(Stage).filter_by(order_id=order_id).all()
+    member_totals: dict[str, dict[str, int]] = {}
+    stage_pools = {}
+    unallocated_pools = {}
+    for stage in stages:
+        team = db.query(Team).filter_by(order_id=order_id, stage=stage.stage).first()
+        if not team:
+            continue
+        pieces = sum(row.qty for row in db.query(TeamEntry).filter_by(team_id=team.id, status="approved").all())
+        pool = pieces * stage.piece_rate
+        stage_pools[stage.stage] = pool
+        attendance = db.query(Attendance).filter_by(team_id=team.id, status="approved").all()
+        hours_by_member = {}
+        for row in attendance:
+            hours_by_member[row.member_id] = hours_by_member.get(row.member_id, 0) + row.hours
+        split = split_stage_pool(pool, hours_by_member, rules.data.get("retention_pct", 5))
+        allocated = sum(row["gross"] for row in split.values())
+        if allocated < pool:
+            unallocated_pools[stage.stage] = pool - allocated
+        for member_id, amounts in split.items():
+            bucket = member_totals.setdefault(member_id, {"gross": 0, "retention": 0,
+                                                           "liability": 0, "net": 0})
+            for key, amount in amounts.items():
+                bucket[key] += amount
+    surplus_total = None
+    if payload and "revenue_received" in payload.data:
+        revenue_received = payload.data["revenue_received"]
+        if isinstance(revenue_received, bool) or not isinstance(revenue_received, int) or revenue_received < 0:
+            raise HTTPException(422, detail="revenue_received must be a non-negative whole-rupee integer")
+        materials_actual = payload.data.get("materials_actual", order.materials_unit * order.qty)
+        if isinstance(materials_actual, bool) or not isinstance(materials_actual, int) or materials_actual < 0:
+            raise HTTPException(422, detail="materials_actual must be a non-negative whole-rupee integer")
+        wages_actual = sum(stage_pools.values())
+        overhead = (materials_actual + wages_actual + 10) // 20
+        surplus_total = revenue_received - materials_actual - wages_actual - overhead
+        rule = rules.data.get("surplus_rule", "proportional_to_hours")
+        if rule == "equal":
+            weights = {member: 1 for member in member_totals}
+        elif rule == "proportional_to_wages":
+            weights = {member: row["gross"] for member, row in member_totals.items()}
+        else:
+            weights = {}
+            for member_id in member_totals:
+                rows = db.query(Attendance).filter_by(member_id=member_id, status="approved").all()
+                weights[member_id] = sum(row.hours for row in rows)
+        surplus_split = apportion(max(0, surplus_total), weights)
+        for member_id, amount in surplus_split.items():
+            member_totals[member_id]["surplus_share"] = amount
+    for member_id, amounts in member_totals.items():
+        db.add(Payout(id=str(uuid4()), member_id=member_id, wage_run=wage_run,
+            gross=amounts["gross"], retention=amounts["retention"],
+            liability=amounts["liability"], net=amounts["net"],
+            surplus_share=amounts.get("surplus_share", 0), status="draft"))
+    db.add(Event(type="wage_run", order_id=order_id,
+        payload={"wage_run": wage_run, "stage_pools": stage_pools,
+                 "payout_count": len(member_totals), "surplus_total": surplus_total}))
+    append_ledger(db, "wage_run", {"order_id": order_id, "wage_run": wage_run,
+                                    "stage_pools": stage_pools, "surplus_total": surplus_total})
+    db.commit()
+    payouts = db.query(Payout).filter_by(wage_run=wage_run).all()
+    return {"order_id": order_id, "wage_run": wage_run, "stage_pools": stage_pools,
+        "unallocated_stage_pools": unallocated_pools,
+        "surplus_total": surplus_total,
+        "payouts": [{"id": p.id, "member_id": p.member_id, "gross": p.gross,
+            "retention": p.retention, "liability": p.liability, "net": p.net,
+            "surplus_share": p.surplus_share,
+            "status": p.status} for p in payouts], "status": "draft", "stub": False}
 
 
 @router.post("/orders/{order_id}/settlement/approve")
-def settlement_approve(order_id: str, payload: GenericPayload): return stub("settlement_approve", order_id=order_id, status="approved", approval_id="approval-settlement-001")
+def settlement_approve(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    vote = db.get(Vote, payload.data.get("vote_id"))
+    if not vote or vote.order_id != order_id or vote.type != "payout_approval" or not vote.passed:
+        raise HTTPException(409, detail="A passed payout_approval vote for this order is required")
+    wage_run = payload.data.get("wage_run")
+    if not wage_run:
+        wage_run = f"{order_id}-week-{max(1, (db.get(Order, order_id).current_day + 6) // 7)}"
+    payouts = db.query(Payout).filter_by(wage_run=wage_run).all()
+    if not payouts:
+        raise HTTPException(404, detail="Settlement wage run not found")
+    for payout in payouts:
+        if payout.status != "paused_dispute":
+            payout.status = "approved"
+    append_ledger(db, "payout_approved", {"order_id": order_id,
+        "wage_run": wage_run, "vote_id": vote.id,
+        "approved_lines": [p.id for p in payouts if p.status == "approved"],
+        "paused_lines": [p.id for p in payouts if p.status == "paused_dispute"]})
+    db.add(Event(type="payout_approved", order_id=order_id,
+        payload={"wage_run": wage_run, "vote_id": vote.id}))
+    db.commit()
+    return {"order_id": order_id, "wage_run": wage_run,
+        "status": "approved", "approved_lines": sum(p.status == "approved" for p in payouts),
+        "paused_lines": sum(p.status == "paused_dispute" for p in payouts), "stub": False}
 
 
 @router.post("/payouts/{payout_id}/receipt")
-def payout_receipt(payout_id: str): return stub("payout_receipt", payout_id=payout_id, status="paid_confirmed")
+def payout_receipt(payout_id: str, db: Session = Depends(get_db)):
+    payout = db.get(Payout, payout_id)
+    if not payout:
+        raise HTTPException(404, detail="Payout line not found")
+    if payout.status != "approved":
+        raise HTTPException(409, detail="Only an approved, undisputed payout can be marked received")
+    payout.status = "paid_confirmed"
+    append_ledger(db, "receipt_confirmed", {"payout_id": payout.id,
+        "member_id": payout.member_id, "net": payout.net})
+    db.add(Event(type="receipt_confirmed", payload={"payout_id": payout.id,
+        "member_id": payout.member_id}))
+    db.commit()
+    return {"payout_id": payout_id, "status": payout.status, "stub": False}
 
 
 @router.get("/calls")

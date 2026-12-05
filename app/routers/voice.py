@@ -128,8 +128,8 @@ def _render_message(db: Session, member: Member, topic: str) -> str:
         payouts = db.query(Payout).filter_by(member_id=member.id).all()
         if not payouts:
             return "Your earnings are not available yet. Your leader will tell you when settlement is ready."
-        amount = sum(p.net for p in payouts if p.status != "draft")
-        pending = sum(p.net for p in payouts if p.status == "draft")
+        amount = sum(p.net + p.surplus_share for p in payouts if p.status in {"approved", "paid_confirmed"})
+        pending = sum(p.net + p.surplus_share for p in payouts if p.status in {"draft", "acknowledged"})
         return f"Your share so far is {amount} rupees. {pending} rupees are waiting for group approval."
     if topic == "payout_status":
         payout = db.query(Payout).filter_by(member_id=member.id).order_by(Payout.wage_run.desc()).first()
