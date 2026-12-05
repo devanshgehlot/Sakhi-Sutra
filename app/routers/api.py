@@ -1,4 +1,8 @@
+from datetime import datetime
+from hashlib import sha256
+import json
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -8,7 +12,8 @@ from app.database import get_db
 from app.dependencies import require_api_key
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import Order
+from app.models import LedgerEntry, Order, Rule, Vote
+from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.seed import reset_seed
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
@@ -35,6 +40,15 @@ class CashflowPayload(BaseModel):
     custom_payments: list[dict[str, Any]] = Field(default_factory=list)
     material_purchases: list[dict[str, Any]] = Field(default_factory=list)
     wage_runs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def append_ledger(db: Session, action: str, payload: dict):
+    previous = db.query(LedgerEntry).order_by(LedgerEntry.seq.desc()).first()
+    prev_hash = previous.hash if previous else ""
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    entry_hash = sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
+    db.add(LedgerEntry(actor="api_key", action=action, payload=payload,
+                       prev_hash=prev_hash, hash=entry_hash, ts=datetime.utcnow()))
 
 
 def stub(operation: str, **values):
@@ -127,22 +141,112 @@ def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depen
 
 @router.put("/orders/{order_id}/rules")
 def set_rules(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
-    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
-    return stub("set_rules", order_id=order_id, rules=payload.data, locked=False)
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    current = db.get(Rule, order_id)
+    if current and current.locked_at:
+        append_ledger(db, "locked_rules_mutation_rejected", {"order_id": order_id, "attempted_rules": payload.data})
+        db.commit()
+        raise HTTPException(409, detail="Rules are locked for this order")
+    try:
+        resolved = resolve_rules(payload.data)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    if current:
+        current.data = resolved
+    else:
+        current = Rule(order_id=order_id, data=resolved)
+        db.add(current)
+    append_ledger(db, "rules_updated", {"order_id": order_id, "rules": resolved})
+    db.commit()
+    return {"order_id": order_id, "rules": resolved, "locked": False}
 
 
 @router.post("/orders/{order_id}/rules/lock")
 def lock_rules(order_id: str, db: Session = Depends(get_db)):
-    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
-    return stub("lock_rules", order_id=order_id, locked=True, locked_at="2026-01-01T00:00:00Z")
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    current = db.get(Rule, order_id)
+    if not current:
+        current = Rule(order_id=order_id, data=resolve_rules({}))
+        db.add(current)
+    if not current.locked_at:
+        current.locked_at = datetime.utcnow()
+        append_ledger(db, "order_locked", {"order_id": order_id, "rules": current.data})
+        db.commit()
+    return {"order_id": order_id, "rules": current.data, "locked": True,
+            "locked_at": current.locked_at.isoformat() + "Z"}
 
 
 @router.post("/votes")
-def create_vote(payload: GenericPayload): return stub("create_vote", id="vote-001", **payload.data)
+def create_vote(payload: GenericPayload, db: Session = Depends(get_db)):
+    data = payload.data
+    vote_type = data.get("type")
+    if vote_type not in {"price_override", "rules", "loan_terms", "payout_approval", "batch_rejection"}:
+        raise HTTPException(422, detail="Unsupported vote type")
+    options = data.get("options", {})
+    cast = data.get("cast", [])
+    if not isinstance(cast, list):
+        raise HTTPException(422, detail="data.cast must be a list of votes")
+    order_id = data.get("order_id")
+    if order_id and not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    rule = db.get(Rule, order_id) if order_id else None
+    quorum = (rule.data if rule else resolve_rules({})).get("quorum", {"leader": True, "members_min": 2})
+    try:
+        result = tally_vote(cast, quorum)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    reason = data.get("reason")
+    if vote_type == "price_override" and not reason:
+        raise HTTPException(422, detail="Price override vote requires a reason")
+    vote_id = str(uuid4())
+    vote = Vote(id=vote_id, order_id=order_id, type=vote_type, options=options, cast={"votes": cast, **result},
+                quorum_met=result["quorum_met"], reason=reason, passed=result["passed"])
+    db.add(vote)
+    if result["passed"]:
+        append_ledger(db, "vote_passed", {"vote_id": vote_id, "order_id": order_id,
+                                            "type": vote_type, "reason": reason,
+                                            "result": result})
+    db.commit()
+    return {"id": vote_id, "order_id": order_id, "type": vote_type, "options": options,
+            "reason": reason, **result}
 
 
 @router.get("/votes/{vote_id}")
-def get_vote(vote_id: str): return stub("get_vote", id=vote_id, type="price_override", quorum_met=False, passed=False, reason=None)
+def get_vote(vote_id: str, db: Session = Depends(get_db)):
+    vote = db.get(Vote, vote_id)
+    if not vote:
+        raise HTTPException(404, detail="Vote not found")
+    result = vote.cast
+    return {"id": vote.id, "type": vote.type, "options": vote.options,
+            "reason": vote.reason, "quorum_met": vote.quorum_met, "passed": vote.passed,
+            "votes_for": result.get("votes_for", 0), "votes_against": result.get("votes_against", 0)}
+
+
+@router.post("/orders/{order_id}/offer/accept")
+def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    vote_id = payload.data.get("vote_id")
+    vote = db.get(Vote, vote_id) if vote_id else None
+    costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    evaluation = evaluate_offer(offer=order.offer or 0, qty=order.qty,
+                                floor_price=costing["floor_price"])
+    if evaluation["requires_override"] and not (
+        vote and vote.order_id == order_id and vote.type == "price_override" and vote.passed
+    ):
+        raise HTTPException(409, detail="Below-floor offer requires a passed price_override vote")
+    if order.offer is None:
+        raise HTTPException(422, detail="Order has no buyer offer")
+    order.quote = order.offer
+    order.status = "accepted"
+    append_ledger(db, "offer_accepted", {"order_id": order_id, "offer": order.offer,
+                                         "vote_id": vote.id if vote else None})
+    db.commit()
+    return {"order_id": order_id, "accepted_quote": order.quote, "status": order.status,
+            "vote_id": vote.id if vote else None}
 
 
 @router.post("/orders/{order_id}/teams/form")

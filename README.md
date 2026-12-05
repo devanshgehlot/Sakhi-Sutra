@@ -18,7 +18,7 @@ FastAPI + SQLAlchemy skeleton, Section 5 demo seed, API-key protection, and cont
 
 ## Route inventory
 
-The route inventory is in `docs/api-contract.md`. Task 2 costing/offer evaluation and Task 3 cash-flow planning are implemented as deterministic integer-only calculations; remaining stubs are explicitly marked `stub: true`. Rules, risk, settlement, auth, and ledger calculations remain for their later tasks.
+The route inventory is in `docs/api-contract.md`. Task 2 costing/offer evaluation, Task 3 cash-flow planning, and Task 4 rules/votes/offer acceptance are implemented. Remaining stubs are explicitly marked `stub: true`. Risk, settlement, auth, and full ledger verification remain for their later tasks.
 
 ## Deployment plan (Render)
 

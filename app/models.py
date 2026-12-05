@@ -147,6 +147,7 @@ class Rule(Base):
 class Vote(Base):
     __tablename__ = "votes"
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    order_id: Mapped[str | None] = mapped_column(ForeignKey("orders.id"), nullable=True, index=True)
     type: Mapped[str] = mapped_column(String)
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     cast: Mapped[dict] = mapped_column(JSON, default=dict)
