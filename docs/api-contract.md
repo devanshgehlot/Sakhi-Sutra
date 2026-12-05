@@ -41,3 +41,7 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 - Attendance currently stores hundredths of an hour as an integer; this avoids floating point and needs to be documented in the final contract before Person 3 consumes hour payloads.
 - The Section 5 sample lists six stitching-skilled members, four assigned plus Kavita and Savitri on the bench. This seed assigns the four core stitchers and leaves helpers unassigned until an approved recovery action.
 - This route layer is intentionally a first contract draft. The supplied handoff route list has no payload schemas for many operations; stub bodies use a generic `{ "data": {} }` envelope pending agreement with Persons 2 and 3.
+
+## Costing and offer (implemented)
+
+`GET /api/orders/{order_id}` now returns computed unit/order costs and an `offer_evaluation` for the stored buyer offer. `POST /api/orders/{order_id}/offer` accepts `{ "data": { "offer": 230 } }`; optionally include `materials_unit` to calculate a changed-material scenario. Values are whole-rupee integers. A below-floor result includes negative `profit_unit` and `total`, `requires_override: true`, plus positive loss values for the UI to phrase. A material change returns old/new floor and quote-surplus amounts. The endpoint evaluates only; it does not accept the quote or bypass the required group vote.

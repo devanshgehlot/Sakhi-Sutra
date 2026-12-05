@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_api_key
+from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.models import Order
 from app.seed import reset_seed
 
@@ -24,6 +25,10 @@ class GenericPayload(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class OfferPayload(BaseModel):
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
 def stub(operation: str, **values):
     return {"stub": True, "operation": operation, **values}
 
@@ -35,10 +40,10 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db)):
                   deadline_day=payload.deadline_day, materials_unit=payload.materials_unit)
     db.add(order)
     db.commit()
+    costing = compute_costing(qty=payload.qty, materials_unit=payload.materials_unit)
     return {"id": order_id, "buyer": payload.buyer, "item": payload.item, "qty": payload.qty,
             "deadline_day": payload.deadline_day, "materials_unit": payload.materials_unit,
-            "costing": {"materials_unit": payload.materials_unit, "wages_unit": 95,
-                        "overhead_unit": 12, "floor_price": 252, "target_price": 285}, "stub": True}
+            "costing": costing, "stub": False}
 
 
 @router.get("/orders/{order_id}")
@@ -46,18 +51,37 @@ def get_order(order_id: str, db: Session = Depends(get_db)):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
+    costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    offer_evaluation = evaluate_offer(offer=order.offer, qty=order.qty,
+                                      floor_price=costing["floor_price"]) if order.offer is not None else None
     return {"id": order.id, "buyer": order.buyer, "item": order.item, "qty": order.qty,
             "deadline_day": order.deadline_day, "current_day": order.current_day,
             "status": order.status, "materials_unit": order.materials_unit, "offer": order.offer,
             "quote": order.quote, "payment_terms": order.payment_terms, "checklist": order.checklist,
-            "costing": {"floor_price": 252, "target_price": 285}, "stub": True}
+            "costing": costing, "offer_evaluation": offer_evaluation, "stub": False}
 
 
 @router.post("/orders/{order_id}/offer")
-def offer(order_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
-    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
-    return stub("evaluate_offer", order_id=order_id, profit_unit=-22, total=-4400,
-                status="loss", requires_override=True, loss={"unit": 22, "total": 4400})
+def offer(order_id: str, payload: OfferPayload, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    offer_rupees = payload.data.get("offer", order.offer)
+    if isinstance(offer_rupees, bool) or not isinstance(offer_rupees, int) or offer_rupees < 0:
+        raise HTTPException(422, detail="data.offer must be a non-negative whole-rupee integer")
+    materials_unit = payload.data.get("materials_unit", order.materials_unit)
+    if isinstance(materials_unit, bool) or not isinstance(materials_unit, int) or materials_unit < 0:
+        raise HTTPException(422, detail="data.materials_unit must be a non-negative whole-rupee integer")
+    costing = compute_costing(qty=order.qty, materials_unit=materials_unit)
+    result = evaluate_offer(offer=offer_rupees, qty=order.qty, floor_price=costing["floor_price"])
+    result["order_id"] = order_id
+    result["costing"] = costing
+    if materials_unit != order.materials_unit:
+        result["cost_change"] = recompute_material_cost(
+            qty=order.qty, old_materials_unit=order.materials_unit,
+            new_materials_unit=materials_unit, quote=order.quote or 280,
+        )
+    return result
 
 
 @router.get("/orders/{order_id}/cashflow")
