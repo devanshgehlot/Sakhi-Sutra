@@ -16,6 +16,14 @@ TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_s
           "dispute_ack", "callback_ack", "errors"}
 
 
+def _hours_text(hundredths: int) -> str:
+    whole, remainder = divmod(hundredths, 100)
+    if remainder == 0:
+        return str(whole)
+    fractional = f"{remainder:02d}".rstrip("0")
+    return f"{whole}.{fractional}"
+
+
 class VerifyRequest(BaseModel):
     member_id: str
     pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
@@ -113,8 +121,8 @@ def _render_message(db: Session, member: Member, topic: str) -> str:
     if topic == "my_hours":
         rows = db.query(Attendance).filter_by(member_id=member.id, status="approved").all()
         pending = db.query(Attendance).filter_by(member_id=member.id, status="provisional").all()
-        hours = sum(r.hours for r in rows) // 100
-        pending_hours = sum(r.hours for r in pending) // 100
+        hours = _hours_text(sum(r.hours for r in rows))
+        pending_hours = _hours_text(sum(r.hours for r in pending))
         return f"Your approved hours are {hours} hours. {pending_hours} hours are waiting for your leader to confirm."
     if topic == "my_earnings":
         payouts = db.query(Payout).filter_by(member_id=member.id).all()
