@@ -44,6 +44,12 @@ def _log(db: Session, member_id: str | None, language: str, step: str, outcome: 
         language=language, steps_taken=[step], outcome=outcome))
 
 
+def _append_ledger(db: Session, action: str, payload: dict):
+    # Imported lazily to avoid a router import cycle during app startup.
+    from app.routers.api import append_ledger
+    append_ledger(db, action, payload)
+
+
 def _session_member(x_voice_session: str | None = Header(default=None, alias="X-Voice-Session"),
                     db: Session = Depends(get_db)) -> Member:
     member_id = read_session(x_voice_session or "")
@@ -166,6 +172,9 @@ def log_hours(payload: EntryRequest, member: Member = Depends(_session_member),
     db.add(attendance)
     db.add(Event(type="attendance_logged", order_id=team.order_id,
                  payload={"attendance_id": attendance.id, "source": "call"}))
+    _append_ledger(db, "attendance_logged", {"attendance_id": attendance.id,
+        "member_id": member.id, "team_id": team.id, "day": day, "hours": payload.hours,
+        "source": "call"})
     _log(db, member.id, member.language, "log_hours", "provisional")
     db.commit()
     return {"id": attendance.id, "status": "provisional", "hours": payload.hours,
@@ -194,6 +203,9 @@ def report_count(payload: EntryRequest, member: Member = Depends(_session_member
     db.add(entry)
     db.add(Event(type="team_count_reported", order_id=team.order_id,
                  payload={"entry_id": entry.id, "source": "call"}))
+    _append_ledger(db, "team_count_reported", {"entry_id": entry.id,
+        "team_id": team.id, "member_id": member.id, "day": day,
+        "qty": payload.qty, "source": "call"})
     _log(db, member.id, member.language, "report_count", "provisional")
     db.commit()
     return {"id": entry.id, "status": "provisional", "qty": payload.qty,
@@ -209,6 +221,7 @@ def open_dispute(payload: EntryRequest, member: Member = Depends(_session_member
     db.add(Dispute(id=dispute_id, member_id=member.id, payout_line_id=None,
                    voice_note=payload.note or "", status="open"))
     db.add(Event(type="dispute_opened", payload={"dispute_id": dispute_id, "member_id": member.id}))
+    _append_ledger(db, "dispute_opened", {"dispute_id": dispute_id, "member_id": member.id})
     _log(db, member.id, member.language, "dispute", "open")
     db.commit()
     return {"id": dispute_id, "member_id": member.id, "status": "open", "stub": False}
@@ -220,5 +233,6 @@ def callback(payload: EntryRequest, member: Member = Depends(_session_member),
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only request her own callback")
     _log(db, member.id, member.language, "callback", "callback_requested")
+    _append_ledger(db, "callback_requested", {"member_id": member.id})
     db.commit()
     return {"member_id": member.id, "status": "callback_requested", "stub": False}

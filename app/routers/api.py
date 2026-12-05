@@ -57,10 +57,27 @@ class SimulatePayload(BaseModel):
 def append_ledger(db: Session, action: str, payload: dict):
     previous = db.query(LedgerEntry).order_by(LedgerEntry.seq.desc()).first()
     prev_hash = previous.hash if previous else ""
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    entry_hash = sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
-    db.add(LedgerEntry(actor="api_key", action=action, payload=payload,
-                       prev_hash=prev_hash, hash=entry_hash, ts=datetime.utcnow()))
+    timestamp = datetime.utcnow()
+    entry = LedgerEntry(actor="api_key", action=action, payload=payload,
+                        prev_hash=prev_hash, hash="", ts=timestamp)
+    db.add(entry)
+    db.flush()
+    canonical_entry = {"seq": entry.seq, "ts": timestamp.isoformat() + "Z",
+                       "actor": entry.actor, "action": entry.action, "payload": payload}
+    canonical = json.dumps(canonical_entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    entry.hash = sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
+
+
+def ledger_hash(entry: LedgerEntry) -> str:
+    canonical_entry = {"seq": entry.seq, "ts": entry.ts.isoformat() + "Z",
+        "actor": entry.actor, "action": entry.action, "payload": entry.payload}
+    canonical = json.dumps(canonical_entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return sha256((entry.prev_hash + canonical).encode("utf-8")).hexdigest()
+
+
+def legacy_ledger_hash(entry: LedgerEntry) -> str:
+    canonical = json.dumps(entry.payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return sha256((entry.prev_hash + canonical).encode("utf-8")).hexdigest()
 
 
 def stub(operation: str, **values):
@@ -73,6 +90,8 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db)):
     order = Order(id=order_id, buyer=payload.buyer, item=payload.item, qty=payload.qty,
                   deadline_day=payload.deadline_day, materials_unit=payload.materials_unit)
     db.add(order)
+    append_ledger(db, "order_created", {"order_id": order_id, "buyer": payload.buyer,
+        "item": payload.item, "qty": payload.qty, "deadline_day": payload.deadline_day})
     db.commit()
     costing = compute_costing(qty=payload.qty, materials_unit=payload.materials_unit)
     return {"id": order_id, "buyer": payload.buyer, "item": payload.item, "qty": payload.qty,
@@ -455,6 +474,8 @@ def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db)):
     db.add(Event(type="team_count_reported", order_id=team.order_id,
                  payload={"entry_id": entry_id, "team_id": team_id, "day": day,
                           "qty": qty, "source": source, "flags": flags}))
+    append_ledger(db, "team_count_reported", {"entry_id": entry_id, "team_id": team_id,
+        "day": day, "qty": qty, "source": source, "flags": flags})
     db.commit()
     return {"id": entry_id, "team_id": team_id, "day": day, "qty": qty,
             "source": source, "status": "provisional", "flags": flags, "stub": False}
@@ -847,11 +868,38 @@ def report(order_id: str, format: str = "xlsx"):
 
 
 @router.get("/ledger/verify")
-def verify_ledger(): return stub("ledger_verify", ok=True, first_broken_seq=None, entries_checked=0)
+def verify_ledger(db: Session = Depends(get_db)):
+    rows = db.query(LedgerEntry).order_by(LedgerEntry.seq).all()
+    expected_prev = ""
+    for entry in rows:
+        if entry.prev_hash != expected_prev:
+            return {"ok": False, "first_broken_seq": entry.seq,
+                    "reason": "previous hash does not match prior entry", "entries_checked": entry.seq - 1,
+                    "last_valid_hash": expected_prev}
+        calculated = ledger_hash(entry)
+        # Old deployed entries used payload-only hashing. Accept them during
+        # transition; every new entry uses the full canonical record hash.
+        if entry.hash != calculated and entry.hash != legacy_ledger_hash(entry):
+            return {"ok": False, "first_broken_seq": entry.seq,
+                    "reason": "entry hash does not match its contents", "entries_checked": entry.seq - 1,
+                    "last_valid_hash": expected_prev}
+        expected_prev = entry.hash
+    return {"ok": True, "first_broken_seq": None, "entries_checked": len(rows),
+            "last_valid_hash": expected_prev}
 
 
 @router.post("/admin/tamper")
-def tamper(payload: GenericPayload): return stub("tamper", changed_seq=payload.data.get("seq", 1), demo_only=True)
+def tamper(payload: GenericPayload, db: Session = Depends(get_db)):
+    seq = payload.data.get("seq", 1)
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+        raise HTTPException(422, detail="data.seq must be a positive sequence number")
+    entry = db.get(LedgerEntry, seq)
+    if not entry:
+        raise HTTPException(404, detail="Ledger entry not found")
+    entry.payload = {**entry.payload, "tampered_demo": True}
+    db.commit()
+    return {"changed_seq": seq, "demo_only": True,
+            "message": "Demo tamper applied. Ledger verification should now fail."}
 
 
 @router.post("/admin/reset")
