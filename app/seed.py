@@ -1,5 +1,6 @@
 """Canonical Section 5 demo seed and reset helpers."""
 from app.models import Member, MemberSkill, Order, Stage, Team, TeamMember, DailyTarget
+from app.routers.voice_security import hash_pin
 
 MEMBERS = [
     ("1", "Meena", "member", [("stitching", 3), ("finishing", 3)]),
@@ -22,7 +23,11 @@ def reset_seed(db):
     Base.metadata.create_all(bind=db.get_bind())
 
     for member_id, name, role, skills in MEMBERS:
-        db.add(Member(id=member_id, name=name, pin_hash="", language="en", role=role, consent_voice=False))
+        # Demo PINs 1001–1010 correspond to member IDs 1–10. Change these
+        # before any non-demo use; only salted hashes are stored.
+        pin = f"{1000 + int(member_id):04d}"
+        db.add(Member(id=member_id, name=name, pin_hash=hash_pin(pin), language="en",
+                      role=role, consent_voice=False, pin_failures=0, pin_locked=False))
         for stage, defect_rate in skills:
             db.add(MemberSkill(member_id=member_id, stage=stage, skill_level=1, defect_rate=defect_rate))
 

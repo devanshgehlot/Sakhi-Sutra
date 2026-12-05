@@ -14,7 +14,7 @@ FastAPI + SQLAlchemy skeleton, Section 5 demo seed, API-key protection, and cont
 
 ## Seed scenario
 
-`order-school-shirts`: Little Scholars School, 200 school uniform shirts, 12 working days, buyer offer Rs 230, quote Rs 280, materials Rs 145 per shirt. Stage teams/windows/targets and Section 5 members are seeded. IDs are the handoff member numbers; PIN hashes are intentionally empty so no seeded account can authenticate until Person 1 Task 7 provisions PINs.
+`order-school-shirts`: Little Scholars School, 200 school uniform shirts, 12 working days, buyer offer Rs 230, quote Rs 280, materials Rs 145 per shirt. Stage teams/windows/targets and Section 5 members are seeded. Demo PINs are 1001 through 1010 for member IDs 1 through 10; only salted hashes are stored. Change these before any non-demo use.
 
 ## Route inventory
 

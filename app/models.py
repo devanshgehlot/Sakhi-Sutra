@@ -20,6 +20,8 @@ class Member(Base):
     role: Mapped[str] = mapped_column(String, default="member")
     phone_number: Mapped[str | None] = mapped_column(String, nullable=True)
     consent_voice: Mapped[bool] = mapped_column(Boolean, default=False)
+    pin_failures: Mapped[int] = mapped_column(Integer, default=0)
+    pin_locked: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class MemberSkill(Base):
@@ -182,7 +184,8 @@ class Payout(Base):
 class Dispute(Base):
     __tablename__ = "disputes"
     id: Mapped[str] = mapped_column(String, primary_key=True)
-    payout_line_id: Mapped[str] = mapped_column(ForeignKey("payouts.id"), index=True)
+    payout_line_id: Mapped[str | None] = mapped_column(ForeignKey("payouts.id"), nullable=True, index=True)
+    member_id: Mapped[str | None] = mapped_column(ForeignKey("members.id"), nullable=True, index=True)
     voice_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String, default="open")
 

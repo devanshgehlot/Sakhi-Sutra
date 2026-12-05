@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     api_key: str = Field(default="dev-sakhi-key-change-me", validation_alias="SAKHI_API_KEY")
     database_url: str = "sqlite:///./sakhi_sutra.db"
     cors_origins: str = "http://localhost:3000"
+    voice_session_minutes: int = 30
 
     model_config = SettingsConfigDict(env_prefix="SAKHI_", env_file=".env", extra="ignore")
 

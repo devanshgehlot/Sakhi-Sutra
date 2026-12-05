@@ -1,20 +1,24 @@
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from datetime import datetime
+from uuid import uuid4
 
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
 from app.dependencies import require_api_key
+from app.models import (Attendance, CallLog, DailyTarget, Dispute, Event, Member,
+                        Order, Payout, Team, TeamEntry, TeamMember, VoiceMessage)
+from app.routers.voice_security import issue_session, read_session, verify_pin
 
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
+TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_status",
+          "dispute_ack", "callback_ack", "errors"}
 
 
 class VerifyRequest(BaseModel):
     member_id: str
-    pin: str
-
-
-class MessageRequest(BaseModel):
-    member_id: str
-    topic: str
-    language: str = "en"
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
 
 
 class EntryRequest(BaseModel):
@@ -22,54 +26,191 @@ class EntryRequest(BaseModel):
     hours: int | None = None  # hundredths of an hour
     team_id: str | None = None
     qty: int | None = None
+    day: int | None = None
     read_back_confirmed: bool = False
+    note: str | None = None
 
 
-class NoteRequest(BaseModel):
-    member_id: str
-    note: str = ""
+def _log(db: Session, member_id: str | None, language: str, step: str, outcome: str):
+    db.add(CallLog(id=str(uuid4()), member_id=member_id, ts=datetime.utcnow(),
+        language=language, steps_taken=[step], outcome=outcome))
+
+
+def _session_member(x_voice_session: str | None = Header(default=None, alias="X-Voice-Session"),
+                    db: Session = Depends(get_db)) -> Member:
+    member_id = read_session(x_voice_session or "")
+    member = db.get(Member, member_id) if member_id else None
+    if not member:
+        raise HTTPException(401, detail="Verify your member ID and PIN before continuing")
+    return member
 
 
 @router.post("/verify")
-def verify(payload: VerifyRequest):
-    return {"stub": True, "verified": payload.member_id in {"1", "2", "3", "4", "7", "9"},
-            "session_token": "stub-session-token", "failures_remaining": 3}
+def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
+    member = db.get(Member, payload.member_id)
+    if not member:
+        _log(db, None, "en", "verify", "unknown_member")
+        db.commit()
+        raise HTTPException(401, detail="We could not verify those details. Please ask your leader for help.")
+    if member.pin_locked:
+        _log(db, member.id, member.language, "verify", "locked")
+        db.commit()
+        raise HTTPException(423, detail="Your PIN is locked after three failed tries. Your leader will call you.")
+    if not verify_pin(payload.pin, member.pin_hash):
+        member.pin_failures += 1
+        if member.pin_failures >= 3:
+            member.pin_locked = True
+        outcome = "locked" if member.pin_locked else "failed"
+        _log(db, member.id, member.language, "verify", outcome)
+        db.commit()
+        if member.pin_locked:
+            raise HTTPException(423, detail="Your PIN is locked after three failed tries. Your leader will call you.")
+        raise HTTPException(401, detail=f"PIN was not verified. Attempts remaining: {3 - member.pin_failures}.")
+    member.pin_failures = 0
+    _log(db, member.id, member.language, "verify", "verified")
+    token = issue_session(member.id)
+    db.commit()
+    return {"verified": True, "session_token": token, "expires_in_minutes": 30,
+            "member_id": member.id, "role": member.role, "stub": False}
 
 
 @router.get("/message")
-def message(member_id: str, topic: str, language: str = "en"):
-    sentences = {
-        "todays_target": "Today your stitching team's target is 25 pieces. This includes 0 pieces carried over from yesterday.",
-        "team_progress": "Your stitching team has finished 84 of 200 pieces. The team is late on time.",
-        "my_hours": "This week you worked 40 hours. 0 hours are waiting for your leader to confirm.",
-        "my_earnings": "Your share so far is 4000 rupees. 0 rupees are waiting for group approval.",
-        "payout_status": "Your last payout of 0 rupees is not yet paid.",
-        "dispute_ack": "Thank you. I have noted your problem and your leader will contact you.",
-        "callback_ack": "I will ask your leader to call you back.",
-        "errors": "Sorry, I could not find that. Your leader will call you.",
-    }
-    return {"stub": True, "member_id": member_id, "topic": topic, "language": language,
-            "text": sentences.get(topic, sentences["errors"]), "ready_to_speak": True}
+def message(member_id: str, topic: str, language: str = "en",
+            member: Member = Depends(_session_member), db: Session = Depends(get_db)):
+    if member_id != member.id:
+        raise HTTPException(403, detail="A member can only hear her own record")
+    if language != "en" or topic not in TOPICS:
+        text = "Sorry, I could not find that. Your leader will call you."
+        topic = "errors"
+    else:
+        text = _render_message(db, member, topic)
+    db.add(VoiceMessage(member_id=member.id, topic=topic, language=language,
+                        text=text, version=1))
+    _log(db, member.id, language, "message:" + topic, "spoken")
+    db.commit()
+    return {"member_id": member.id, "topic": topic, "language": language,
+            "text": text, "ready_to_speak": True, "stub": False}
+
+
+def _render_message(db: Session, member: Member, topic: str) -> str:
+    team_row = db.query(TeamMember).filter_by(member_id=member.id).order_by(TeamMember.id).first()
+    team = db.get(Team, team_row.team_id) if team_row else None
+    order = db.get(Order, team.order_id) if team else None
+    if topic == "todays_target":
+        if not team or not order:
+            return "Your team target is not available yet. Your leader can help you."
+        target = db.query(DailyTarget).filter_by(
+            team_id=team.id, day=max(1, order.current_day)).first()
+        if not target:
+            return "Your team target is not available yet. Your leader can help you."
+        return (f"Today your {team.stage} team's target is {target.total_target} pieces. "
+                f"This includes {target.carry_over} pieces carried over from yesterday.")
+    if topic == "team_progress":
+        if not team or not order:
+            return "Your team progress is not available yet. Your leader can help you."
+        done = sum(row.qty for row in db.query(TeamEntry).filter_by(team_id=team.id, status="approved").all())
+        return f"Your {team.stage} team has finished {done} of {order.qty} pieces."
+    if topic == "my_hours":
+        rows = db.query(Attendance).filter_by(member_id=member.id, status="approved").all()
+        pending = db.query(Attendance).filter_by(member_id=member.id, status="provisional").all()
+        hours = sum(r.hours for r in rows) // 100
+        pending_hours = sum(r.hours for r in pending) // 100
+        return f"Your approved hours are {hours} hours. {pending_hours} hours are waiting for your leader to confirm."
+    if topic == "my_earnings":
+        payouts = db.query(Payout).filter_by(member_id=member.id).all()
+        if not payouts:
+            return "Your earnings are not available yet. Your leader will tell you when settlement is ready."
+        amount = sum(p.net for p in payouts if p.status != "draft")
+        pending = sum(p.net for p in payouts if p.status == "draft")
+        return f"Your share so far is {amount} rupees. {pending} rupees are waiting for group approval."
+    if topic == "payout_status":
+        payout = db.query(Payout).filter_by(member_id=member.id).order_by(Payout.wage_run.desc()).first()
+        if not payout:
+            return "You do not have a payout recorded yet. Your leader will update you."
+        return f"Your last payout of {payout.net} rupees is {payout.status.replace('_', ' ')}."
+    if topic == "dispute_ack":
+        return "Thank you. I have noted your problem and your leader will contact you."
+    if topic == "callback_ack":
+        return "I will ask your leader to call you back."
+    return "Sorry, I could not find that. Your leader will call you."
 
 
 @router.post("/log-hours")
-def log_hours(payload: EntryRequest):
-    return {"stub": True, "id": "attendance-001", "status": "provisional",
-            "hours": payload.hours, "read_back_confirmed": payload.read_back_confirmed,
-            "leader_confirmation_required": True}
+def log_hours(payload: EntryRequest, member: Member = Depends(_session_member),
+              db: Session = Depends(get_db)):
+    if payload.member_id != member.id:
+        raise HTTPException(403, detail="A member can only report her own hours")
+    if not payload.read_back_confirmed:
+        raise HTTPException(409, detail="Read the hours back and get a yes before saving")
+    if payload.hours is None or payload.hours < 0 or not payload.team_id:
+        raise HTTPException(422, detail="hours and team_id are required")
+    row = db.query(TeamMember).filter_by(member_id=member.id, team_id=payload.team_id).first()
+    if not row:
+        raise HTTPException(403, detail="You are not assigned to that team")
+    team = db.get(Team, payload.team_id)
+    order = db.get(Order, team.order_id)
+    day = payload.day or max(1, order.current_day)
+    if db.query(Attendance).filter_by(member_id=member.id, team_id=team.id, day=day).first():
+        raise HTTPException(409, detail="Hours were already reported for this day")
+    flags = {"messages": ["please re-check: hours exceed the 6-hour daily cap"]} if payload.hours > 600 else {}
+    attendance = Attendance(id=str(uuid4()), member_id=member.id, team_id=team.id,
+        day=day, hours=payload.hours, source="call", status="provisional", flags=flags)
+    db.add(attendance)
+    db.add(Event(type="attendance_logged", order_id=team.order_id,
+                 payload={"attendance_id": attendance.id, "source": "call"}))
+    _log(db, member.id, member.language, "log_hours", "provisional")
+    db.commit()
+    return {"id": attendance.id, "status": "provisional", "hours": payload.hours,
+            "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False}
 
 
 @router.post("/report-count")
-def report_count(payload: EntryRequest):
-    return {"stub": True, "id": "entry-001", "status": "provisional", "qty": payload.qty,
-            "read_back_confirmed": payload.read_back_confirmed, "leader_confirmation_required": True}
+def report_count(payload: EntryRequest, member: Member = Depends(_session_member),
+                 db: Session = Depends(get_db)):
+    if payload.member_id != member.id:
+        raise HTTPException(403, detail="A member can only report for herself")
+    if member.role != "team_lead":
+        raise HTTPException(403, detail="Only a stage team lead can report the team's count")
+    if not payload.read_back_confirmed:
+        raise HTTPException(409, detail="Read the count back and get a yes before saving")
+    if payload.qty is None or payload.qty < 0 or not payload.team_id:
+        raise HTTPException(422, detail="qty and team_id are required")
+    assignment = db.query(TeamMember).filter_by(member_id=member.id, team_id=payload.team_id).first()
+    if not assignment or assignment.role != "team_lead":
+        raise HTTPException(403, detail="You are not the lead of that team")
+    team = db.get(Team, payload.team_id)
+    order = db.get(Order, team.order_id)
+    day = payload.day or max(1, order.current_day)
+    entry = TeamEntry(id=str(uuid4()), team_id=team.id, day=day, qty=payload.qty,
+        reported_by=member.id, source="call", status="provisional", flags={})
+    db.add(entry)
+    db.add(Event(type="team_count_reported", order_id=team.order_id,
+                 payload={"entry_id": entry.id, "source": "call"}))
+    _log(db, member.id, member.language, "report_count", "provisional")
+    db.commit()
+    return {"id": entry.id, "status": "provisional", "qty": payload.qty,
+            "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False}
 
 
 @router.post("/dispute")
-def open_dispute(payload: NoteRequest):
-    return {"stub": True, "id": "dispute-001", "member_id": payload.member_id, "status": "open"}
+def open_dispute(payload: EntryRequest, member: Member = Depends(_session_member),
+                 db: Session = Depends(get_db)):
+    if payload.member_id != member.id:
+        raise HTTPException(403, detail="A member can only dispute her own record")
+    dispute_id = str(uuid4())
+    db.add(Dispute(id=dispute_id, member_id=member.id, payout_line_id=None,
+                   voice_note=payload.note or "", status="open"))
+    db.add(Event(type="dispute_opened", payload={"dispute_id": dispute_id, "member_id": member.id}))
+    _log(db, member.id, member.language, "dispute", "open")
+    db.commit()
+    return {"id": dispute_id, "member_id": member.id, "status": "open", "stub": False}
 
 
 @router.post("/callback")
-def callback(payload: NoteRequest):
-    return {"stub": True, "member_id": payload.member_id, "status": "callback_requested"}
+def callback(payload: EntryRequest, member: Member = Depends(_session_member),
+             db: Session = Depends(get_db)):
+    if payload.member_id != member.id:
+        raise HTTPException(403, detail="A member can only request her own callback")
+    _log(db, member.id, member.language, "callback", "callback_requested")
+    db.commit()
+    return {"member_id": member.id, "status": "callback_requested", "stub": False}
