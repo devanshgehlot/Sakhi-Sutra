@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_api_key
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
+from app.engines.cashflow import plan_cashflow
 from app.models import Order
 from app.seed import reset_seed
 
@@ -27,6 +28,13 @@ class GenericPayload(BaseModel):
 
 class OfferPayload(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class CashflowPayload(BaseModel):
+    terms: str = "custom"
+    custom_payments: list[dict[str, Any]] = Field(default_factory=list)
+    material_purchases: list[dict[str, Any]] = Field(default_factory=list)
+    wage_runs: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def stub(operation: str, **values):
@@ -86,10 +94,35 @@ def offer(order_id: str, payload: OfferPayload, db: Session = Depends(get_db)):
 
 @router.get("/orders/{order_id}/cashflow")
 def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db)):
-    if not db.get(Order, order_id): raise HTTPException(404, detail="Order not found")
-    if terms not in {"A", "B", "custom"}: raise HTTPException(422, detail="terms must be A, B or custom")
-    return stub("cashflow", order_id=order_id, terms=terms, material_funding_gap=12200 if terms == "A" else 1000,
-                full_order_peak_gap=None, balance_series=[], suggestions=["negotiate_higher_advance", "supplier_credit", "group_loan_vote"])
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    try:
+        return plan_cashflow(qty=order.qty, materials_unit=order.materials_unit,
+                             quote=order.quote or costing["floor_price"], terms=terms)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.post("/orders/{order_id}/cashflow")
+def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depends(get_db)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    try:
+        return plan_cashflow(
+            qty=order.qty,
+            materials_unit=order.materials_unit,
+            quote=order.quote or costing["floor_price"],
+            terms=payload.terms,
+            custom_payments=payload.custom_payments,
+            material_purchases=payload.material_purchases or None,
+            wage_runs=payload.wage_runs or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 @router.put("/orders/{order_id}/rules")

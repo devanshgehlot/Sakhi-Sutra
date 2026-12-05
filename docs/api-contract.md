@@ -10,6 +10,7 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | GET | `/api/orders/{order_id}` | Read order and costing shape |
 | POST | `/api/orders/{order_id}/offer` | Offer evaluation / override requirement |
 | GET | `/api/orders/{order_id}/cashflow?terms=A\|B\|custom` | Funding plan |
+| POST | `/api/orders/{order_id}/cashflow` | Custom funding plan; body accepts `terms`, `custom_payments`, `material_purchases`, and `wage_runs`, each schedule row using `{day, amount}` |
 | PUT | `/api/orders/{order_id}/rules` | Set order rules |
 | POST | `/api/orders/{order_id}/rules/lock` | Lock rules |
 | POST, GET | `/api/votes`, `/api/votes/{vote_id}` | Create/read vote |
@@ -45,3 +46,7 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 ## Costing and offer (implemented)
 
 `GET /api/orders/{order_id}` now returns computed unit/order costs and an `offer_evaluation` for the stored buyer offer. `POST /api/orders/{order_id}/offer` accepts `{ "data": { "offer": 230 } }`; optionally include `materials_unit` to calculate a changed-material scenario. Values are whole-rupee integers. A below-floor result includes negative `profit_unit` and `total`, `requires_override: true`, plus positive loss values for the UI to phrase. A material change returns old/new floor and quote-surplus amounts. The endpoint evaluates only; it does not accept the quote or bypass the required group vote.
+
+## Cash-flow planner (implemented)
+
+`GET /api/orders/{order_id}/cashflow?terms=A|B` returns balance series, the material funding gap, and the full-order peak gap. `POST /api/orders/{order_id}/cashflow` accepts a custom schedule, for example `{ "terms":"custom", "custom_payments":[{"day":0,"amount":16800},{"day":6,"amount":16800},{"day":12,"amount":22400}], "material_purchases":[{"day":0,"amount":29000}], "wage_runs":[{"day":7,"amount":9500},{"day":12,"amount":9500}] }`. Schedule amounts are whole rupees and custom installments must total the order revenue. Preset material gaps match the handoff: A Rs 12,200; B Rs 1,000. Default milestone/wage dates are clearly included in the response as demo assumptions and can be replaced through the custom endpoint.
