@@ -56,6 +56,39 @@ class SimulatePayload(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class TodayAction(BaseModel):
+    id: str
+    label: str
+    method: str
+    path: str
+    body: dict[str, Any] | None = None
+
+
+class TodayQueueItem(BaseModel):
+    id: str
+    kind: str
+    priority: str
+    title: str
+    summary: str
+    order_id: str
+    team_id: str | None = None
+    stage: str | None = None
+    status: str
+    source: str
+    day: int | None = None
+    evidence: dict[str, Any]
+    actions: list[TodayAction]
+
+
+class TodayQueueResponse(BaseModel):
+    order_id: str
+    current_day: int
+    items: list[TodayQueueItem]
+    total_count: int
+    has_more: bool
+    stub: bool
+
+
 @router.post("/auth/leader")
 def leader_session():
     return {"session_token": issue_session("leader", "leader"), "role": "leader",
@@ -732,8 +765,139 @@ def propose_recovery(order_id: str, db: Session = Depends(get_db),
             "source": "handoff S1 scripted values", "stub": False}
 
 
+@router.get("/orders/{order_id}/today", response_model=TodayQueueResponse,
+            summary="Get the leader's Today decision queue")
+def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
+                identity: dict = Depends(require_roles("leader"))):
+    """Return the highest-priority pending decisions for the leader dashboard."""
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    if limit < 1 or limit > 5:
+        raise HTTPException(422, detail="limit must be between 1 and 5")
+
+    teams = db.query(Team).filter_by(order_id=order_id).all()
+    team_by_id = {team.id: team for team in teams}
+    team_ids = list(team_by_id)
+    items = []
+
+    for row in db.query(Attendance).filter(
+            Attendance.team_id.in_(team_ids), Attendance.status == "provisional").all():
+        team = team_by_id[row.team_id]
+        items.append({
+            "id": f"attendance:{row.id}", "kind": "attendance_confirmation",
+            "priority": "high" if (row.flags or {}).get("messages") else "normal",
+            "title": "Confirm reported hours", "summary": "Review hours before they enter settlement.",
+            "order_id": order_id, "team_id": row.team_id, "stage": team.stage,
+            "status": row.status, "source": row.source, "day": row.day,
+            "evidence": {"member_id": row.member_id, "hours_hundredths": row.hours,
+                         "flags": (row.flags or {}).get("messages", [])},
+            "actions": [
+                {"id": "approve", "label": "Approve", "method": "PATCH",
+                 "path": f"/api/attendance/{row.id}", "body": {"data": {"status": "approved"}}},
+                {"id": "reject", "label": "Reject", "method": "PATCH",
+                 "path": f"/api/attendance/{row.id}", "body": {"data": {"status": "rejected"}}},
+            ],
+        })
+
+    for row in db.query(TeamEntry).filter(
+            TeamEntry.team_id.in_(team_ids), TeamEntry.status == "provisional").all():
+        team = team_by_id[row.team_id]
+        items.append({
+            "id": f"team_entry:{row.id}", "kind": "team_count_confirmation",
+            "priority": "high" if (row.flags or {}).get("messages") else "normal",
+            "title": "Confirm team count", "summary": "Review the reported pieces for this stage.",
+            "order_id": order_id, "team_id": row.team_id, "stage": team.stage,
+            "status": row.status, "source": row.source, "day": row.day,
+            "evidence": {"qty": row.qty, "reported_by": row.reported_by,
+                         "photo_url": row.photo_url, "flags": (row.flags or {}).get("messages", [])},
+            "actions": [
+                {"id": "approve", "label": "Approve", "method": "PATCH",
+                 "path": f"/api/team-entries/{row.id}", "body": {"data": {"status": "approved"}}},
+                {"id": "reject", "label": "Reject", "method": "PATCH",
+                 "path": f"/api/team-entries/{row.id}", "body": {"data": {"status": "rejected"}}},
+            ],
+        })
+
+    for proposal in db.query(Proposal).filter_by(status="proposed").all():
+        proposal_data = proposal.options or {}
+        if proposal.type != "recovery" or proposal_data.get("order_id") != order_id:
+            continue
+        options = proposal_data.get("options", {})
+        actions = [{
+            "id": f"approve:{name}", "label": f"Approve {name.replace('_', ' ')}",
+            "method": "POST", "path": f"/api/proposals/{proposal.id}/approve",
+            "body": {"data": {"chosen": name}},
+        } for name in options]
+        actions.append({"id": "reject", "label": "Reject proposal", "method": "POST",
+                        "path": f"/api/proposals/{proposal.id}/reject",
+                        "body": {"data": {}}})
+        items.append({
+            "id": f"proposal:{proposal.id}", "kind": "recovery_proposal",
+            "priority": "urgent", "title": "Recovery decision needed",
+            "summary": "Choose a proposed action; approval updates the team.",
+            "order_id": order_id, "team_id": proposal_data.get("team_id"),
+            "status": proposal.status, "source": proposal.agent,
+            "evidence": {"stage": proposal_data.get("stage"),
+                         "shortfall": proposal_data.get("current_shortfall"),
+                         "options": options},
+            "actions": actions,
+        })
+
+    for check in db.query(QualityCheck).filter(
+            QualityCheck.team_id.in_(team_ids), QualityCheck.defects > 0).all():
+        team = team_by_id[check.team_id]
+        items.append({
+            "id": f"quality_check:{check.id}", "kind": "quality_flag",
+            "priority": "high", "title": "Quality check found defects",
+            "summary": "Review the sample and defect evidence.",
+            "order_id": order_id, "team_id": check.team_id, "stage": team.stage,
+            "status": "review", "source": "quality_check", "day": check.day,
+            "evidence": {"sample_size": check.sample_size, "defects": check.defects,
+                         "defect_tag": check.defect_tag, "cause_code": check.cause_code,
+                         "photo_url": check.photo_url},
+            "actions": [],
+        })
+
+    for dispute_row in db.query(Dispute).filter_by(order_id=order_id, status="open").all():
+        items.append({
+            "id": f"dispute:{dispute_row.id}", "kind": "payout_dispute",
+            "priority": "urgent", "title": "Member raised a payout concern",
+            "summary": "Review the member's dispute before settlement proceeds for her line.",
+            "order_id": order_id, "team_id": None, "status": dispute_row.status,
+            "source": "member", "evidence": {"member_id": dispute_row.member_id,
+                "payout_line_id": dispute_row.payout_line_id,
+                "voice_note": dispute_row.voice_note},
+            "actions": [],
+        })
+
+    priority_rank = {"urgent": 0, "high": 1, "normal": 2}
+    items.sort(key=lambda item: (priority_rank[item["priority"]], item["kind"], item["id"]))
+    return {"order_id": order_id, "current_day": order.current_day,
+            "items": items[:limit], "total_count": len(items),
+            "has_more": len(items) > limit, "stub": False}
+
+
 @router.get("/orders/{order_id}/risk")
 def risk(order_id: str, identity: dict = Depends(require_identity)): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
+
+
+@router.post("/proposals/{proposal_id}/reject")
+def reject_proposal(proposal_id: str, payload: GenericPayload | None = None,
+                    db: Session = Depends(get_db),
+                    identity: dict = Depends(require_roles("leader"))):
+    proposal = db.get(Proposal, proposal_id)
+    if not proposal or proposal.status != "proposed":
+        raise HTTPException(404, detail="Pending recovery proposal not found")
+    order_id = (proposal.options or {}).get("order_id")
+    proposal.status = "rejected"
+    reason = payload.data.get("reason") if payload else None
+    db.add(Event(type="proposal_rejected", order_id=order_id,
+                 payload={"proposal_id": proposal_id, "reason": reason}))
+    append_ledger(db, "proposal_rejected", {"proposal_id": proposal_id,
+        "order_id": order_id, "reason": reason})
+    db.commit()
+    return {"id": proposal_id, "status": proposal.status, "reason": reason, "stub": False}
 
 
 @router.post("/proposals/{proposal_id}/approve")

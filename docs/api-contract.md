@@ -21,9 +21,11 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | PATCH | `/api/attendance/{entry_id}`, `/api/team-entries/{entry_id}` | Confirm/reject entry |
 | POST | `/api/quality-checks` | Record quality check |
 | POST | `/api/orders/{order_id}/simulate-day` | Advance scripted day |
+| GET | `/api/orders/{order_id}/today?limit=5` | Leader decision queue, capped at five items |
 | GET | `/api/orders/{order_id}/risk` | Team shortfall/risk |
 | GET | `/agent-tools/shortfall`; POST `/agent-tools/simulate-option` | Recovery Agent read/simulate tools |
 | POST | `/api/proposals/{proposal_id}/approve` | Leader approves proposal |
+| POST | `/api/proposals/{proposal_id}/reject` | Leader rejects a pending recovery proposal |
 | GET | `/api/members/{member_id}/statement`; POST `/api/members/{member_id}/statement/ack` | Statement and acknowledgement |
 | POST | `/api/disputes` | Open payout dispute |
 | POST | `/api/orders/{order_id}/settlement/draft`, `/api/orders/{order_id}/settlement/approve` | Draft / approve group settlement |
@@ -87,3 +89,15 @@ All routes still require the service `X-API-Key`. For dashboard operations, obta
 ## Reliability data and engine tests (implemented)
 
 `POST /api/orders/{order_id}/reliability` records a leader-confirmed `delivered_on_time` boolean once per order. `POST /api/quality-checks` persists sample and defect counts. `GET /api/reliability` reports on-time delivery, rejection rate, and disputes per order with numerator/denominator counts; unmeasured percentages are `null`. No performance values are seeded. Run the deterministic engine suite with `py -m unittest discover -s tests -v` (63 tests).
+
+## Recovery Agent tools and number validation
+
+`GET /openapi/agent-tools.json` is the read-only tool contract for Person 2's Recovery Agent. `GET /agent-tools/shortfall?order_id=...&team_id=...` returns `order_id`, `team_id`, `stage`, `current_day`, `target`, `actual`, `projected_finish`, `shortfall`, and `risk_band`. `POST /agent-tools/simulate-option` accepts `{ "order_id":"order-school-shirts", "team_id":"team-stitching", "option":"lend_helpers", "helpers":["5","6"], "extra_hours":0, "extend_days":0 }` and returns the selected option, affected helpers, projected finish, shortfall, and risk band. Supported options are `lend_helpers`, `add_hours`, and `extend_deadline`; this tool only simulates and never executes an option. The current endpoint values are explicitly marked `stub: true`.
+
+`app.engines.number_validation.validate_agent_numbers(agent_output, tool_results)` is the shared numeric guardrail: it returns `{ "valid": boolean, "unsupported_numbers": [...] }`. It checks digit-form numeric claims in structured output and explanation strings against numbers present in the exact tool results. Person 2's agent integration should reject an invalid result and retry once, as the handoff requires. The helper does not calculate, rewrite, or approve the agent output.
+
+## Leader Today queue contract
+
+`GET /api/orders/{order_id}/today?limit=5` is leader-session-only and returns the highest-priority pending items for the selected order. `limit` must be from 1 through 5. The response is `{ "order_id", "current_day", "items", "total_count", "has_more", "stub": false }`. Each item has a stable prefixed `id`, `kind`, `priority` (`urgent`, `high`, or `normal`), plain-language `title` and `summary`, `order_id`, optional `team_id`/`stage`/`day`, `status`, `source`, `evidence`, and `actions`.
+
+Kinds are `attendance_confirmation`, `team_count_confirmation`, `recovery_proposal`, `quality_flag`, and `payout_dispute`. Attendance and count cards include evidence (`hours_hundredths` or `qty`, member/reporter, source, and flags) plus ready-to-call PATCH actions whose body is `{ "data": { "status":"approved" } }` or `rejected`. Recovery cards include the tool-derived option evidence and one POST action per option to `/api/proposals/{proposal_id}/approve`, plus a reject action at `/api/proposals/{proposal_id}/reject`. Quality and dispute cards currently return evidence with an empty `actions` list because those workflows do not yet have a leader resolution endpoint; the UI should present them for review without showing a false approve/reject button. `has_more` tells the dashboard when more than the requested number of items remain.
