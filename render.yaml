@@ -2,16 +2,12 @@ services:
   - type: web
     name: sakhi-sutra-api
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /health
     envVars:
       - key: SAKHI_API_KEY
         generateValue: true
       - key: DATABASE_URL
-        value: sqlite:////var/data/sakhi_sutra.db
+        value: sqlite:///./sakhi_sutra.db
       - key: CORS_ORIGINS
         value: https://your-dashboard.example
-    disk:
-      name: sakhi-sutra-data
-      mountPath: /var/data
-      sizeGB: 1
