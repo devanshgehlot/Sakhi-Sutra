@@ -1,8 +1,9 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    api_key: str = "dev-sakhi-key-change-me"
+    api_key: str = Field(default="dev-sakhi-key-change-me", validation_alias="SAKHI_API_KEY")
     database_url: str = "sqlite:///./sakhi_sutra.db"
     cors_origins: str = "http://localhost:3000"
 

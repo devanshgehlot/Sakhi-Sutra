@@ -25,11 +25,17 @@ def health():
 
 @app.get("/openapi/voice.json", include_in_schema=False)
 def voice_openapi():
-    return get_openapi(title="Sakhi Sutra Voice Tools", version=app.version,
+    spec = get_openapi(title="Sakhi Sutra Voice Tools", version=app.version,
                        routes=voice.router.routes)
+    spec["servers"] = [{"url": "/voice"}]
+    spec["paths"] = {path.removeprefix("/voice"): value for path, value in spec["paths"].items()}
+    return spec
 
 
 @app.get("/openapi/agent-tools.json", include_in_schema=False)
 def agent_tools_openapi():
-    return get_openapi(title="Sakhi Sutra Recovery Agent Tools", version=app.version,
+    spec = get_openapi(title="Sakhi Sutra Recovery Agent Tools", version=app.version,
                        routes=agent_tools.router.routes)
+    spec["servers"] = [{"url": "/agent-tools"}]
+    spec["paths"] = {path.removeprefix("/agent-tools"): value for path, value in spec["paths"].items()}
+    return spec
