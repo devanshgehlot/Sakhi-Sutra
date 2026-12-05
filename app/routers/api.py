@@ -44,6 +44,10 @@ class CashflowPayload(BaseModel):
     wage_runs: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class TeamEntryPayload(BaseModel):
+    data: dict[str, Any]
+
+
 def append_ledger(db: Session, action: str, payload: dict):
     previous = db.query(LedgerEntry).order_by(LedgerEntry.seq.desc()).first()
     prev_hash = previous.hash if previous else ""
@@ -376,7 +380,35 @@ def attendance(payload: GenericPayload): return stub("attendance", id="attendanc
 
 
 @router.post("/team-entries")
-def team_entry(payload: GenericPayload): return stub("team_entry", id="entry-001", status="provisional", source=payload.data.get("source", "leader"), flags=[])
+def team_entry(payload: TeamEntryPayload, db: Session = Depends(get_db)):
+    data = payload.data
+    team_id = data.get("team_id")
+    team = db.get(Team, team_id) if team_id else None
+    if not team:
+        raise HTTPException(422, detail="data.team_id must identify a team")
+    day, qty = data.get("day"), data.get("qty")
+    if isinstance(day, bool) or not isinstance(day, int) or day < 1:
+        raise HTTPException(422, detail="data.day must be a positive working day")
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise HTTPException(422, detail="data.qty must be a non-negative integer count")
+    source = data.get("source", "leader")
+    if source not in {"call", "leader"}:
+        raise HTTPException(422, detail="data.source must be call or leader")
+    key = data.get("idempotency_key")
+    if key:
+        existing = db.query(TeamEntry).filter_by(idempotency_key=key).first()
+        if existing:
+            return {"id": existing.id, "team_id": existing.team_id, "day": existing.day,
+                    "qty": existing.qty, "source": existing.source, "status": existing.status,
+                    "flags": existing.flags, "duplicate": True}
+    entry_id = str(uuid4())
+    entry = TeamEntry(id=entry_id, team_id=team_id, day=day, qty=qty,
+        reported_by=str(data.get("reported_by", "leader")), source=source,
+        photo_url=data.get("photo_url"), status="provisional", flags={}, idempotency_key=key)
+    db.add(entry)
+    db.commit()
+    return {"id": entry_id, "team_id": team_id, "day": day, "qty": qty,
+            "source": source, "status": "provisional", "flags": [], "stub": False}
 
 
 @router.patch("/attendance/{entry_id}")
@@ -384,7 +416,19 @@ def attendance_decision(entry_id: str, payload: GenericPayload): return stub("at
 
 
 @router.patch("/team-entries/{entry_id}")
-def team_entry_decision(entry_id: str, payload: GenericPayload): return stub("team_entry_decision", id=entry_id, status=payload.data.get("status", "approved"))
+def team_entry_decision(entry_id: str, payload: GenericPayload, db: Session = Depends(get_db)):
+    entry = db.get(TeamEntry, entry_id)
+    if not entry:
+        raise HTTPException(404, detail="Team entry not found")
+    status = payload.data.get("status")
+    if status not in {"approved", "rejected"}:
+        raise HTTPException(422, detail="data.status must be approved or rejected")
+    entry.status = status
+    append_ledger(db, "team_entry_" + status, {"entry_id": entry_id, "team_id": entry.team_id,
+                                               "day": entry.day, "qty": entry.qty})
+    db.commit()
+    return {"id": entry.id, "team_id": entry.team_id, "day": entry.day,
+            "qty": entry.qty, "status": entry.status, "stub": False}
 
 
 @router.post("/quality-checks")
