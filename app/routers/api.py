@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_api_key, require_identity, require_roles
+from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
 from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
@@ -18,9 +19,13 @@ from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, Fair
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
+from app.engines.risk import simulate_option as calculate_recovery_option
+from app.risk_context import load_team_risk_context
 from app.seed import reset_seed
 from app.routers.voice_security import issue_session
 from app.routers.voice_security import read_session_claims
+from app.routers.agent_tools import SimulateOptionRequest, get_shortfall, simulate_option
+from app.lyzr_client import call_recovery_agent, recovery_agent_ready
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
 
@@ -707,13 +712,17 @@ def simulate_day(order_id: str, payload: SimulatePayload, db: Session = Depends(
     db.add(event)
     emitted = [{"type": "day_closed", "day": day}]
     if scenario == "S1" and day == 6:
-        shortfall_event = Event(type="shortfall_detected", order_id=order_id,
-            payload={"team_id": "team-stitching", "approved_total": 84,
-                     "projected_finish": 162, "shortfall": 38, "risk_band": "high",
-                     "scenario": "S1-scripted"})
-        db.add(shortfall_event)
-        emitted.append({"type": "shortfall_detected", "team_id": "team-stitching",
-                       "projected_finish": 162, "shortfall": 38, "risk_band": "high"})
+        team = db.query(Team).filter_by(order_id=order_id, stage="stitching").first()
+        context = load_team_risk_context(db, order_id, team.id) if team else None
+        if context and context["risk"]["shortfall"] > 0:
+            risk_result = context["risk"]
+            risk_payload = {"team_id": team.id, "approved_total": risk_result["done"],
+                "projected_finish": risk_result["projected_finish"],
+                "shortfall": risk_result["shortfall"], "risk_band": risk_result["risk_band"],
+                "recent_reject_rate": risk_result["recent_reject_rate"],
+                "reject_rate_source": context["reject_rate_source"], "scenario": "S1"}
+            db.add(Event(type="shortfall_detected", order_id=order_id, payload=risk_payload))
+            emitted.append({"type": "shortfall_detected", **risk_payload})
     append_ledger(db, "day_closed", {"order_id": order_id, "day": day,
         "scenario": scenario or None, "entries": created})
     db.commit()
@@ -727,42 +736,197 @@ def propose_recovery(order_id: str, db: Session = Depends(get_db),
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
-    shortfall = db.query(Event).filter_by(order_id=order_id, type="shortfall_detected").order_by(Event.id.desc()).first()
-    if not shortfall:
+    shortfall_event = (db.query(Event).filter_by(order_id=order_id, type="shortfall_detected")
+        .order_by(Event.id.desc()).first())
+    if not shortfall_event:
         raise HTTPException(409, detail="No shortfall event exists for this order")
-    team_id = shortfall.payload.get("team_id")
-    team = db.get(Team, team_id)
-    if not team:
-        raise HTTPException(422, detail="Shortfall event refers to an unknown team")
-    stage = db.query(Stage).filter_by(order_id=order_id, stage=team.stage).first()
-    # The S1 comparison values are the handoff's scripted demo outputs. The
-    # general Recovery Agent may replace this proposal with tool simulations.
-    options = {
-        "lend_helpers": {"type": "lend_helpers", "team_id": team_id,
-                         "helpers": ["5", "6"], "projected_finish": 194,
-                         "shortfall": 6, "risk_band": "low"},
-        "add_hours": {"type": "add_hours", "team_id": team_id,
-                      "extra_hours_per_member": 1, "projected_finish": 189,
-                      "shortfall": 11, "risk_band": "medium"},
-        "extend_deadline": {"type": "extend_deadline", "team_id": team_id,
-                            "extra_days": 2, "projected_finish": 200,
-                            "shortfall": 0, "risk_band": "low"},
+    team_id = shortfall_event.payload.get("team_id")
+    context = load_team_risk_context(db, order_id, team_id) if team_id else None
+    if not context:
+        raise HTTPException(422, detail="Shortfall event refers to an unknown stage team")
+    baseline = context["risk"]
+    if baseline["shortfall"] == 0:
+        raise HTTPException(409, detail="Current team data no longer shows a shortfall")
+    team = context["team"]
+    stage = context["stage"]
+    helper_ids = context["available_helpers"][:2]
+    options = {}
+    if helper_ids:
+        options["lend_helpers"] = {
+            "type": "lend_helpers", "team_id": team_id, "helpers": helper_ids,
+            **calculate_recovery_option(option="lend_helpers", stage_qty=stage.qty,
+                done=baseline["done"], recent_rate=baseline["recent_daily_rate"],
+                days_left=baseline["days_left"],
+                recent_reject_rate=baseline["recent_reject_rate"],
+                team_size=context["team_size"], helpers=helper_ids,
+                helper_factor=context["helper_factor"]),
+        }
+    current_hours = context["current_hours_per_member"]
+    if current_hours is not None and current_hours < context["daily_hours_cap"]:
+        extra_hours = context["daily_hours_cap"] - current_hours
+        options["add_hours"] = {
+            "type": "add_hours", "team_id": team_id,
+            "extra_hours_per_member": extra_hours,
+            **calculate_recovery_option(option="add_hours", stage_qty=stage.qty,
+                done=baseline["done"], recent_rate=baseline["recent_daily_rate"],
+                days_left=baseline["days_left"],
+                recent_reject_rate=baseline["recent_reject_rate"],
+                team_size=context["team_size"],
+                current_hours_per_member=current_hours, extra_hours=extra_hours,
+                daily_hours_cap=context["daily_hours_cap"]),
+        }
+    extra_days = 2
+    options["extend_deadline"] = {
+        "type": "extend_deadline", "team_id": team_id, "extra_days": extra_days,
+        **calculate_recovery_option(option="extend_deadline", stage_qty=stage.qty,
+            done=baseline["done"], recent_rate=baseline["recent_daily_rate"],
+            days_left=baseline["days_left"],
+            recent_reject_rate=baseline["recent_reject_rate"],
+            team_size=max(1, context["team_size"]), extend_days=extra_days),
     }
     proposal_id = str(uuid4())
-    proposal = Proposal(id=proposal_id, agent="scripted_S1_recovery",
+    proposal = Proposal(id=proposal_id, agent="risk_engine",
         type="recovery", options={"order_id": order_id, "team_id": team_id,
-            "stage": team.stage, "current_shortfall": shortfall.payload,
+            "stage": team.stage, "current_shortfall": baseline,
             "stage_end_day": stage.end_day if stage else None, "options": options},
         status="proposed")
     db.add(proposal)
     db.add(Event(type="proposal_created", order_id=order_id,
-        payload={"proposal_id": proposal_id, "team_id": team_id, "scenario": "S1-scripted"}))
+        payload={"proposal_id": proposal_id, "team_id": team_id, "source": "risk_engine"}))
     append_ledger(db, "proposal_created", {"proposal_id": proposal_id,
-        "order_id": order_id, "team_id": team_id, "scenario": "S1-scripted"})
+        "order_id": order_id, "team_id": team_id, "source": "risk_engine"})
     db.commit()
     return {"id": proposal_id, "order_id": order_id, "team_id": team_id,
             "options": options, "requires_leader_approval": True,
-            "source": "handoff S1 scripted values", "stub": False}
+            "source": "deterministic risk engine", "stub": False}
+
+
+@router.post("/orders/{order_id}/recovery/agent-propose")
+def agent_recovery_proposal(order_id: str, db: Session = Depends(get_db),
+                            identity: dict = Depends(require_roles("leader"))):
+    """Call Lyzr to rank trusted, code-computed options; never execute them."""
+    if not recovery_agent_ready():
+        raise HTTPException(503, detail="Configure LYZR_API_KEY and LYZR_AGENT_ID first")
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+
+    contexts = [load_team_risk_context(db, order_id, row.id)
+                for row in db.query(Team).filter_by(order_id=order_id).all()]
+    contexts = [context for context in contexts
+                if context and context["risk"]["shortfall"] > 0]
+    if not contexts:
+        raise HTTPException(409, detail="No stage team currently has a projected shortfall")
+    context = max(contexts, key=lambda row: row["risk"]["shortfall_pct"])
+    team, stage, risk_result = context["team"], context["stage"], context["risk"]
+
+    shortfall_result = get_shortfall(order_id, team.id, db)
+    tool_results = {"get_shortfall": shortfall_result, "options": {}}
+    tool_calls = [{"name": "get_shortfall",
+                   "request": {"order_id": order_id, "team_id": team.id},
+                   "result": shortfall_result}]
+
+    option_requests = []
+    helpers = context["available_helpers"][:2]
+    if helpers:
+        option_requests.append(SimulateOptionRequest(order_id=order_id, team_id=team.id,
+            option="lend_helpers", helpers=helpers))
+    planned_hours = context["current_hours_per_member"]
+    cap = context["daily_hours_cap"]
+    if planned_hours is not None and planned_hours < cap:
+        option_requests.append(SimulateOptionRequest(order_id=order_id, team_id=team.id,
+            option="add_hours", extra_hours=cap - planned_hours))
+    # Two working days is the shared S1 extension example; the approval route
+    # applies this only after the leader chooses it.
+    option_requests.append(SimulateOptionRequest(order_id=order_id, team_id=team.id,
+        option="extend_deadline", extend_days=2))
+
+    for request in option_requests:
+        result = simulate_option(request, db)
+        tool_results["options"][request.option] = result
+        tool_calls.append({"name": "simulate_option", "request": request.model_dump(),
+                           "result": result})
+
+    instructions = (
+        "You are the Sakhi Sutra Recovery Agent. Rank the feasible options from "
+        "best to worst using only the attached read-only tool results. Do not "
+        "calculate or invent numbers. Do not execute, approve, or change state. "
+        "Return JSON only with top-level keys options, recommended, and "
+        "buyer_message_draft. Each options item must have type, projected_finish, "
+        "shortfall, risk_band, who_is_affected, explanation. Copy the four result "
+        "fields exactly from that option's tool result. recommended must equal "
+        "the first option's type. A buyer message is allowed only when "
+        "extend_deadline is recommended; otherwise use null."
+    )
+    message = (instructions + "\n\nTrusted tool results:\n" +
+               json.dumps(tool_results, sort_keys=True, ensure_ascii=False))
+    session_id = f"sakhi-recovery-{uuid4()}"
+
+    def invoke(validation_errors: list[str]):
+        retry_message = message
+        if validation_errors:
+            retry_message += ("\n\nYour previous JSON was rejected. Correct it once using "
+                "these validator errors and the same trusted tool results: " +
+                json.dumps(validation_errors, ensure_ascii=False))
+        response_text = call_recovery_agent(session_id=session_id, message=retry_message)
+        try:
+            return json.loads(response_text)
+        except json.JSONDecodeError:
+            return response_text
+
+    agent_result = run_and_trace_recovery_agent(db,
+        inputs={"order_id": order_id, "team_id": team.id,
+                "current_day": order.current_day,
+                "requesting_actor": identity.get("sub")},
+        tool_calls=tool_calls, tool_results=tool_results, invoke=invoke)
+    if not agent_result["accepted"]:
+        message = ("Lyzr agent invocation failed; no proposal was created"
+            if agent_result["validator_result"].get("invocation_error") else
+            "Recovery Agent output failed validation after one retry")
+        raise HTTPException(502, detail={"message": message,
+            "validator_result": agent_result["validator_result"],
+            "trace_ids": agent_result["trace_ids"]})
+
+    output = agent_result["output"]
+    action_options = {}
+    for rank, proposed in enumerate(output["options"], start=1):
+        kind = proposed["type"]
+        computed = tool_results["options"][kind]
+        action = {"type": kind, "team_id": team.id,
+            "projected_finish": computed["projected_finish"],
+            "shortfall": computed["shortfall"],
+            "shortfall_pct": computed["shortfall_pct"],
+            "risk_band": computed["risk_band"],
+            "who_is_affected": computed["who_is_affected"],
+            "explanation": proposed["explanation"], "rank": rank}
+        if kind == "lend_helpers":
+            action["helpers"] = computed["who_is_affected"]
+        elif kind == "add_hours":
+            action["extra_hours_per_member"] = computed["extra_hours_applied"]
+        else:
+            action["extra_days"] = computed["extra_days"]
+        action_options[kind] = action
+
+    proposal_id = str(uuid4())
+    proposal = Proposal(id=proposal_id, agent="lyzr_recovery_agent", type="recovery",
+        options={"order_id": order_id, "team_id": team.id, "stage": team.stage,
+            "current_shortfall": risk_result, "options": action_options,
+            "agent_output": output, "recommended": output["recommended"],
+            "buyer_message_draft": output["buyer_message_draft"]},
+        status="proposed")
+    db.add(proposal)
+    db.add(Event(type="proposal_created", order_id=order_id,
+        payload={"proposal_id": proposal_id, "team_id": team.id,
+                 "source": "lyzr_recovery_agent", "recommended": output["recommended"]}))
+    append_ledger(db, "proposal_created", {"proposal_id": proposal_id,
+        "order_id": order_id, "team_id": team.id, "source": "lyzr_recovery_agent",
+        "recommended": output["recommended"], "trace_ids": agent_result["trace_ids"]})
+    db.commit()
+    return {"id": proposal_id, "order_id": order_id, "team_id": team.id,
+        "options": action_options, "recommended": output["recommended"],
+        "buyer_message_draft": output["buyer_message_draft"],
+        "trace_ids": agent_result["trace_ids"],
+        "requires_leader_approval": True, "source": "lyzr_recovery_agent", "stub": False}
 
 
 @router.get("/orders/{order_id}/today", response_model=TodayQueueResponse,
@@ -879,7 +1043,22 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
 
 
 @router.get("/orders/{order_id}/risk")
-def risk(order_id: str, identity: dict = Depends(require_identity)): return stub("risk", order_id=order_id, teams=[{"team_id":"team-stitching","shortfall":38,"risk_band":"high"}])
+def risk(order_id: str, db: Session = Depends(get_db),
+         identity: dict = Depends(require_identity)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    rows = []
+    for team in db.query(Team).filter_by(order_id=order_id).all():
+        context = load_team_risk_context(db, order_id, team.id)
+        if not context:
+            continue
+        rows.append({"team_id": team.id, "stage": team.stage,
+            "stage_qty": context["stage"].qty, "target": context["target"],
+            "actual": context["actual"], "reject_rate_source": context["reject_rate_source"],
+            **context["risk"]})
+    return {"order_id": order_id, "current_day": order.current_day,
+            "teams": rows, "stub": False}
 
 
 @router.post("/proposals/{proposal_id}/reject")

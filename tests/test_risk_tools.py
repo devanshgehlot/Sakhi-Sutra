@@ -1,0 +1,146 @@
+"""Database adapter and read-only Recovery tool integration tests."""
+import unittest
+from unittest.mock import patch
+import json
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.agent_traces import run_and_trace_recovery_agent
+from app.config import settings
+from app.database import Base
+from app.models import (AgentTrace, DailyTarget, Member, MemberSkill, Order,
+                        Proposal, QualityCheck, Stage, Team, TeamEntry, TeamMember)
+from app.routers.api import agent_recovery_proposal, risk as risk_route
+from app.routers.agent_tools import SimulateOptionRequest, get_shortfall, simulate_option
+from app.risk_context import load_team_risk_context
+
+
+class RiskToolIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://")
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+        self.db.add(Order(id="order-test", buyer="Buyer", item="Shirts", qty=200,
+                          deadline_day=12, current_day=6, materials_unit=145))
+        self.db.add(Stage(id="stage-stitching", order_id="order-test", stage="stitching",
+                          qty=200, piece_rate=70, start_day=3, end_day=10,
+                          base_daily_target=25))
+        self.db.add(Team(id="team-stitching", order_id="order-test", stage="stitching"))
+        counts = {3: 22, 4: 20, 5: 21, 6: 21}
+        for day, qty in counts.items():
+            self.db.add(TeamEntry(id=f"entry-{day}", team_id="team-stitching", day=day,
+                qty=qty, reported_by="lead", source="leader", status="approved"))
+        for member_id in ("1", "2", "3", "4"):
+            self.db.add(Member(id=member_id, name=f"Member {member_id}", role="member"))
+            self.db.add(TeamMember(member_id=member_id, team_id="team-stitching",
+                role="member", from_day=3, to_day=10, is_helper=False))
+        for member_id in ("5", "6"):
+            self.db.add(Member(id=member_id, name=f"Member {member_id}", role="member"))
+            self.db.add(MemberSkill(member_id=member_id, stage="stitching",
+                skill_level=1, defect_rate=0))
+            self.db.add(TeamMember(member_id=member_id, team_id="team-stitching",
+                role="member", from_day=1, to_day=2, is_helper=True))
+        self.db.add(QualityCheck(id="quality-1", team_id="team-stitching", day=6,
+            sample_size=100, defects=5))
+        for day in range(3, 11):
+            self.db.add(DailyTarget(team_id="team-stitching", day=day, base_target=25,
+                carry_over=0, total_target=25, actual_approved=0))
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_tool_reads_quality_and_approved_count_data(self):
+        result = get_shortfall("order-test", "team-stitching", self.db)
+        self.assertEqual(result["actual"], 84)
+        self.assertEqual(result["recent_reject_rate"], 0.05)
+        self.assertEqual(result["reject_rate_source"], "recent_quality_checks")
+        self.assertEqual(result["projected_finish"], 163)
+        self.assertEqual(result["shortfall"], 37)
+
+    def test_simulation_is_read_only_and_checks_bench_skill(self):
+        before = self.db.query(TeamMember).count()
+        request = SimulateOptionRequest(order_id="order-test", team_id="team-stitching",
+            option="lend_helpers", helpers=["5", "6"])
+        result = simulate_option(request, self.db)
+        after = self.db.query(TeamMember).count()
+        self.assertEqual(result["projected_finish"], 194)
+        self.assertEqual(result["shortfall"], 6)
+        self.assertEqual(result["who_is_affected"], ["5", "6"])
+        self.assertEqual(before, after)
+
+    def test_order_risk_route_uses_the_same_engine_result(self):
+        result = risk_route("order-test", self.db, {"role": "leader"})
+        stitching = next(row for row in result["teams"] if row["stage"] == "stitching")
+        self.assertFalse(result["stub"])
+        self.assertEqual(stitching["shortfall"], 37)
+        self.assertEqual(stitching["risk_band"], "high")
+
+    def test_no_quality_samples_are_reported_as_unmeasured(self):
+        self.db.query(QualityCheck).delete()
+        self.db.commit()
+        context = load_team_risk_context(self.db, "order-test", "team-stitching")
+        self.assertEqual(context["reject_rate_source"], "no_recent_sample")
+        self.assertEqual(context["risk"]["recent_reject_rate"], 0)
+
+    def test_each_agent_retry_is_saved_as_a_trace(self):
+        tools = {"options": {"lend_helpers": {
+            "projected_finish": 194, "shortfall": 6, "risk_band": "low",
+            "helpers_added": 2, "who_is_affected": ["5", "6"]}}}
+        valid = {"options": [{"type": "lend_helpers", "projected_finish": 194,
+            "shortfall": 6, "risk_band": "low", "who_is_affected": ["5", "6"],
+            "explanation": "Two helpers address the shortfall."}],
+            "recommended": "lend_helpers", "buyer_message_draft": None}
+        calls = []
+
+        def invoke(errors):
+            calls.append(errors)
+            if len(calls) == 1:
+                invalid = {**valid, "options": [{**valid["options"][0], "shortfall": 9}]}
+                return invalid
+            return valid
+
+        result = run_and_trace_recovery_agent(self.db,
+            inputs={"order_id": "order-test", "team_id": "team-stitching"},
+            tool_calls=[{"name": "get_shortfall"}, {"name": "simulate_option"}],
+            tool_results=tools, invoke=invoke)
+        self.assertTrue(result["accepted"])
+        traces = sorted(self.db.query(AgentTrace).all(), key=lambda row: row.inputs["attempt"])
+        self.assertEqual(len(traces), 2)
+        self.assertEqual([row.inputs["attempt"] for row in traces], [1, 2])
+        self.assertIn('"valid": false', traces[0].validator_result)
+
+    def test_agent_proposal_is_traced_persisted_and_still_waits_for_leader(self):
+        before_members = self.db.query(TeamMember).count()
+        output = {"options": [
+            {"type": "lend_helpers", "projected_finish": 194, "shortfall": 6,
+             "risk_band": "low", "who_is_affected": ["5", "6"],
+             "explanation": "Lending the available helpers is the strongest choice."},
+            {"type": "add_hours", "projected_finish": 189, "shortfall": 11,
+             "risk_band": "medium", "who_is_affected": [],
+             "explanation": "Adding working time is another feasible choice."},
+            {"type": "extend_deadline", "projected_finish": 200, "shortfall": 0,
+             "risk_band": "low", "who_is_affected": [],
+             "explanation": "The extension completes the order within the revised window."},
+        ], "recommended": "lend_helpers", "buyer_message_draft": None}
+        old_key, old_agent = settings.lyzr_api_key, settings.lyzr_agent_id
+        settings.lyzr_api_key, settings.lyzr_agent_id = "configured", "test-agent"
+        try:
+            with patch("app.routers.api.call_recovery_agent", return_value=json.dumps(output)):
+                result = agent_recovery_proposal("order-test", self.db,
+                    {"sub": "leader", "role": "leader"})
+        finally:
+            settings.lyzr_api_key, settings.lyzr_agent_id = old_key, old_agent
+        self.assertTrue(result["requires_leader_approval"])
+        self.assertEqual(result["recommended"], "lend_helpers")
+        self.assertEqual(result["options"]["lend_helpers"]["helpers"], ["5", "6"])
+        self.assertEqual(self.db.query(Proposal).count(), 1)
+        self.assertEqual(self.db.query(AgentTrace).count(), 1)
+        self.assertEqual(self.db.query(TeamMember).count(), before_members)
+
+
+if __name__ == "__main__":
+    unittest.main()

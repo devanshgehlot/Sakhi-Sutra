@@ -1,6 +1,6 @@
 # Sakhi Sutra API (Person 1, Task 1)
 
-FastAPI + SQLAlchemy skeleton, Section 5 demo seed, API-key protection, and contract-shaped stubs for every route in handoff Section 4.7. The core app OpenAPI is `/openapi.json`; voice and Recovery Agent tools have separate specs at `/openapi/voice.json` and `/openapi/agent-tools.json`. All `/api`, `/voice`, and `/agent-tools` routes require `X-API-Key`.
+FastAPI + SQLAlchemy service for the Section 5 demo order, with API-key protection and separate OpenAPI specs at `/openapi.json`, `/openapi/voice.json`, and `/openapi/agent-tools.json`. All `/api`, `/voice`, and `/agent-tools` routes require `X-API-Key`.
 
 ## Run locally
 
@@ -18,7 +18,7 @@ FastAPI + SQLAlchemy skeleton, Section 5 demo seed, API-key protection, and cont
 
 ## Route inventory
 
-The route inventory is in `docs/api-contract.md`. Person 1 Tasks 2–11 are implemented to the documented scope, with scripted risk integration and liability inputs called out where upstream data is not yet available. Remaining stubs are explicitly marked `stub: true`. Person 2's general risk engine remains a separate dependency.
+The route inventory is in `docs/api-contract.md`. Deterministic costing, cash-flow, rules, teams, settlement, ledger, stage-team risk calculations, and read-only recovery simulations are implemented. An optional Lyzr Recovery Agent route validates output against server-computed tool results, retries once, saves per-attempt traces, and creates only a pending proposal. Configure `LYZR_API_KEY` and `LYZR_AGENT_ID` to enable it. Live Lyzr evaluation results are tracked separately and must not be marked complete until actually run.
 
 ## Deployment plan (Render)
 

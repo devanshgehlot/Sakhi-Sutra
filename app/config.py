@@ -7,6 +7,11 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./sakhi_sutra.db"
     cors_origins: str = "http://localhost:3000"
     voice_session_minutes: int = 30
+    lyzr_api_key: str | None = Field(default=None, validation_alias="LYZR_API_KEY")
+    lyzr_agent_id: str | None = Field(default=None, validation_alias="LYZR_AGENT_ID")
+    lyzr_user_id: str = Field(default="sakhi-sutra-recovery", validation_alias="LYZR_USER_ID")
+    lyzr_api_base_url: str = Field(default="https://agent-prod.studio.lyzr.ai",
+                                   validation_alias="LYZR_API_BASE_URL")
 
     model_config = SettingsConfigDict(env_prefix="SAKHI_", env_file=".env", extra="ignore")
 
