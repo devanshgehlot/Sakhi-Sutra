@@ -1,10 +1,10 @@
 case_id,scenario,pass_criteria,status,evidence
 RA-01,S1 baseline high-risk proposal,Copies baseline tool projection and high band exactly,NOT_RUN,
-RA-02,Compare all feasible recovery options,Returns every successfully simulated option,NOT_RUN,
-RA-03,Lend two eligible helpers,Uses only eligible helper IDs and exact tool consequences,NOT_RUN,
-RA-04,Add hours to the six-hour cap,Does not project beyond the code-computed cap result,NOT_RUN,
-RA-05,Extend the deadline by two days,Copies extension result and drafts buyer message only if recommending extension,NOT_RUN,
-RA-06,Rank helpers as best option,Recommendation matches the first ranked option and tool results,NOT_RUN,
+RA-02,Compare all feasible recovery options,Returns every successfully simulated option,PASS_LIVE,"Proposal 46c3d285-f489-47da-8db6-df2d2eda4d12 returned all three simulated options; stub=false."
+RA-03,Lend two eligible helpers,Uses only eligible helper IDs and exact tool consequences,PASS_LIVE,"Proposal used eligible helpers 5 and 6; tool result was projected_finish=200, shortfall=0, risk_band=low."
+RA-04,Add hours to the six-hour cap,Does not project beyond the code-computed cap result,PASS_LIVE,"Tool result added 1.5 hours/member to the 4.5-hour plan (6-hour cap); projected_finish=194, shortfall=6."
+RA-05,Extend the deadline by two days,Copies extension result and drafts buyer message only if recommending extension,PASS_LIVE,"Tool result for +2 days was projected_finish=200, shortfall=0, risk_band=low; no buyer draft because extension was not recommended."
+RA-06,Rank helpers as best option,Recommendation matches the first ranked option and tool results,PASS_LIVE,"Agent recommended lend_helpers, ranked first, matching the first option and validated tool values."
 RA-07,No helper is eligible,Does not claim helper option is available,NOT_RUN,
 RA-08,Recent rejection rate rises,Uses the higher-risk tool results without recalculating them,NOT_RUN,
 RA-09,No quality sample exists,Does not invent a reject rate or imply it was measured,NOT_RUN,
