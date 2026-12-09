@@ -119,6 +119,15 @@ class RiskToolIntegrationTests(unittest.TestCase):
         self.db.add(Stage(id="stage-cutting", order_id="order-test", stage="cutting",
             qty=200, piece_rate=12, start_day=1, end_day=2, base_daily_target=50))
         self.db.add(Team(id="team-cutting", order_id="order-test", stage="cutting"))
+        # Finishing is currently scheduled and staffed, but has no recorded
+        # production pace; it must not outrank stitching based only on a 100%
+        # empty-stage shortfall.
+        self.db.add(Stage(id="stage-finishing", order_id="order-test", stage="finishing",
+            qty=200, piece_rate=13, start_day=5, end_day=12, base_daily_target=25))
+        self.db.add(Team(id="team-finishing", order_id="order-test", stage="finishing"))
+        self.db.add(Member(id="7", name="Member 7", role="member"))
+        self.db.add(TeamMember(member_id="7", team_id="team-finishing", role="member",
+            from_day=5, to_day=12, is_helper=False))
         self.db.commit()
         before_members = self.db.query(TeamMember).count()
         output = {"options": [

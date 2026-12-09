@@ -813,11 +813,13 @@ def agent_recovery_proposal(order_id: str, db: Session = Depends(get_db),
 
     contexts = [load_team_risk_context(db, order_id, row.id)
                 for row in db.query(Team).filter_by(order_id=order_id).all()]
-    # Inactive stages can show a large projected shortfall (for example,
-    # stages whose work window has already passed), but they have no current
-    # team to recover. Only propose actions for teams with active members.
+    # Past/future stages and teams without a recorded production pace can show
+    # a large shortfall, but their recovery simulations have no usable baseline.
+    # Only propose for an active stage with members and recent approved output.
     contexts = [context for context in contexts
                 if context and context["team_size"] > 0
+                and context["stage"].start_day <= order.current_day <= context["stage"].end_day
+                and context["risk"]["recent_daily_rate"] > 0
                 and context["risk"]["shortfall"] > 0]
     if not contexts:
         raise HTTPException(409, detail="No stage team currently has a projected shortfall")
