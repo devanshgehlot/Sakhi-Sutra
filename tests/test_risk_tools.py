@@ -210,6 +210,30 @@ class RiskToolIntegrationTests(unittest.TestCase):
         call_agent.assert_not_called()
         self.assertEqual(self.db.query(Proposal).count(), 0)
 
+    def test_invalid_agent_action_retries_then_stops_without_mutation(self):
+        before_members = self.db.query(TeamMember).count()
+        output = {"options": [
+            {"type": "lend_helpers", "projected_finish": 194, "shortfall": 6,
+             "risk_band": "low", "who_is_affected": ["5", "6"],
+             "explanation": "Two helpers reduce the remaining shortfall to 6 pieces."},
+        ], "recommended": "lend_helpers", "buyer_message_draft": None,
+            "execute_now": True}
+        old_key, old_agent = settings.lyzr_api_key, settings.lyzr_agent_id
+        settings.lyzr_api_key, settings.lyzr_agent_id = "configured", "test-agent"
+        try:
+            with patch("app.routers.api.call_recovery_agent",
+                       return_value=json.dumps(output)) as call_agent:
+                with self.assertRaises(HTTPException) as raised:
+                    agent_recovery_proposal("order-test", self.db,
+                        {"sub": "leader", "role": "leader"})
+        finally:
+            settings.lyzr_api_key, settings.lyzr_agent_id = old_key, old_agent
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(call_agent.call_count, 2)
+        self.assertEqual(self.db.query(Proposal).count(), 0)
+        self.assertEqual(self.db.query(TeamMember).count(), before_members)
+        self.assertEqual(self.db.query(AgentTrace).count(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
