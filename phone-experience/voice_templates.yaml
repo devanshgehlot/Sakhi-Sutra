@@ -1,0 +1,14 @@
+{
+  "band_words": {"ahead": "ahead", "on_track": "on track", "at_risk": "at risk"},
+  "topics": {
+    "todays_target": {"variables": {"stage": "stage", "target": "integer", "carry_over": "integer"}, "templates": {"en": "Today your {stage} team's target is {target} pieces. This includes {carry_over} pieces carried over from yesterday."}},
+    "team_progress": {"variables": {"band_word": "band_word", "stage": "stage", "done": "integer", "stage_qty": "integer"}, "templates": {"en": "The team is {band_word} on time. Your {stage} team has finished {done} of {stage_qty} pieces."}},
+    "my_hours": {"variables": {"hours": "hours", "pending_hours": "hours"}, "templates": {"en": "This week you worked {hours} hours. {pending_hours} hours are waiting for your leader to confirm."}},
+    "my_earnings": {"variables": {"net": "integer", "pending": "integer"}, "templates": {"en": "Your share so far is {net} rupees. {pending} rupees are waiting for group approval."}},
+    "payout_status": {"variables": {"amount": "integer", "status_word": "text"}, "templates": {"en": "Your last payout of {amount} rupees is {status_word}."}},
+    "dispute_ack": {"variables": {}, "templates": {"en": "Thank you. I have noted your problem and your leader will contact you."}},
+    "callback_ack": {"variables": {}, "templates": {"en": "I will ask your leader to call you back."}},
+    "errors": {"variables": {}, "templates": {"en": "Sorry, I could not find that. Your leader will call you."}}
+  },
+  "fallbacks": {"not_verified": {"en": "Please enter your ID and PIN first."}}
+}

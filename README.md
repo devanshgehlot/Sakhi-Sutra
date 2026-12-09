@@ -1,12 +1,12 @@
 # Sakhi Sutra
 
-Prototype for an SHG order workflow. The repository contains the FastAPI backend, a static leader dashboard, and Person 4's phone-flow, quality-check, reporting, and integration modules. The buyer portal is a partial prototype and is not currently build-ready.
+Prototype for an SHG order workflow. The repository contains the FastAPI backend, a static leader dashboard, Person 4's phone-flow, quality-check, reporting, and integration modules, plus a small buyer portal. The buyer portal's sample and delivery actions remain mock-only.
 
 ## Components
 
 - `app/`: FastAPI service, SQLAlchemy models, order workflows, authenticated voice routes, risk calculations, and optional Lyzr recovery proposals.
 - `dashboard/`: dependency-free leader dashboard. It calls the API directly; the service API key is held in browser memory, so use only for controlled demos.
-- `phone-experience/`, `quality-check/`, `exports/`, `integration/`: Person 4 modules that call or model the backend contract.
+- `phone-experience/`, `quality-check/`, `exports/`, `integration/`: Person 4 modules that call or model the backend contract. Field interview materials, photo-evaluation assets, and the sample-data report builder described by the Person 4 branch README were not included in that branch.
 - `docs/`: backend API contract, Recovery Agent instructions, and evaluation results.
 
 ## Run the backend locally
@@ -27,7 +27,7 @@ The dashboard includes a Today queue backed by `GET /api/orders/{order_id}/today
 
 See `phone-experience/README.md`, `quality-check/README.md`, `exports/report_schema.md`, and `integration/README.md` for module-specific status and commands. The live backend smoke check is `python integration/live_smoke_test.py` with `SAKHI_API_BASE` and `SAKHI_API_KEY` set in the shell. Do not commit keys or place them in browser code.
 
-The branch includes a Next.js buyer-page prototype, but its documented supporting files and app shell are absent. Do not use the root `npm run dev` until that portal is completed and isolated from the Python `app/` package.
+The buyer portal runs from the root Next.js app. Mock mode is the default. To enable real order reads, set server-only `SAKHI_API_BASE`, `SAKHI_API_KEY`, and `SAKHI_BUYER_LINKS` (a JSON object mapping long random link tokens to order IDs). Never use an order ID itself as the public token. The API key must stay server-side. Sample approval and delivery confirmation remain mock-only until backend routes exist.
 
 ## Recovery Agent
 

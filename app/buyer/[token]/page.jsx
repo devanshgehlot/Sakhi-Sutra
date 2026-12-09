@@ -45,13 +45,13 @@ export default function BuyerOrder() {
       <Card>
         <h2 style={{ marginTop: 0 }}>Sample</h2>
         {order.sample_status === 'approved' ? <StatusChip tone="ok">Sample approved</StatusChip> : (
-          <><p>A sample is ready for your check.</p><Button variant="primary" disabled={busy || order.sample_status !== 'submitted'} onClick={() => act(() => api.approveSample(token))}>Approve sample</Button></>)}
+          order.sample_status === 'submitted' ? <><p>A sample is ready for your check.</p><Button variant="primary" disabled={busy} onClick={() => act(() => api.approveSample(token))}>Approve sample</Button></> : <p className="muted">Sample review is not available through this link yet.</p>)}
       </Card>
 
       <Card>
         <h2 style={{ marginTop: 0 }}>Delivery</h2>
         {order.delivery_status === 'confirmed' ? <StatusChip tone="ok">Delivery confirmed</StatusChip> : (
-          <><p>Confirm once you have received the full order.</p><Button disabled={busy} onClick={() => act(() => api.confirmDelivery(token))}>Confirm delivery</Button></>)}
+          order.delivery_status === 'pending' ? <><p>Confirm once you have received the full order.</p><Button disabled={busy} onClick={() => act(() => api.confirmDelivery(token))}>Confirm delivery</Button></> : <p className="muted">Delivery confirmation is not available through this link yet.</p>)}
       </Card>
       <p className="muted">You see order-level progress only. Individual member records stay private.</p>
     </main>

@@ -6,9 +6,7 @@ The photo model only assists with counts, colour mismatch, a missing button and 
 | File | What it is | Status |
 |---|---|---|
 | `quality_check.py` | Checklist, check planning, structured-result validation, confidence routing, pattern flag, quality payload builder, photo-check adapters | Done + unit tested. **No real model was called** |
-| `evaluation/evaluate.py` | Precision / recall / count-accuracy harness for 40 to 60 real samples | Done + unit tested on synthetic rows only |
-| `evaluation/labels_template.csv`, `predictions_template.csv` | Header-only templates | Done |
-| `evaluation/RESULTS_PENDING.md` | What to photograph and how to run it | **Evaluation PENDING: 0 real samples collected, no results** |
+| `evaluation/` assets | A labeled photo set and model evaluation harness | **Not included in the pushed branch; no real photos or model evaluation** |
 
 ## The workflow (as built into the code)
 1. **Reference:** the buyer's reference sample photo plus the **5-point checklist**: collar stitching, buttons, size label, colour match, packing (`CHECKLIST`).

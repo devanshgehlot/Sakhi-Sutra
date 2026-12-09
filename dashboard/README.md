@@ -12,11 +12,16 @@ with no build step and no external scripts or fonts.
 | Rules vote | Propose a preset by vote, apply and lock after it passes | `/votes`, `PUT /rules`, `/rules/lock` |
 | Allocation | Proposed teams with scores, approve, or override with a reason | `/teams/form`, `/teams/approve` |
 | Today | Leader decision queue, capped at five, with the backend's own actions | `/today?limit=5` |
-| Order health | Daily targets, team risk (preview), delivery record and rates | `/targets`, `/risk`, `/reliability` |
+| Order health | Daily targets, team risk, delivery record and rates | `/targets`, `/risk`, `/reliability` |
 | Fairness ledger | Ledger integrity and value received in the current draft | `/ledger/verify`, `/settlement/draft` |
 | Settlement | Draft the group payout, approve by vote, show payout lines | `/settlement/draft`, `/settlement/approve` |
 
 Top bar: Simulate day (scenario S1), Export Excel, Export PDF.
+
+The API's report download route is currently a stub. The export buttons detect
+that response and show an unavailable message instead of saving JSON with a
+misleading `.xlsx` or `.pdf` extension. Person 4's backend report builder is
+available separately under `exports/`.
 
 ## Votes
 
@@ -50,5 +55,5 @@ Sessions and the API key live in page memory only. A reload asks you to sign in 
   The fairness screen says so instead of inventing numbers.
 - Allocation shows the scoring components the backend returns. Plain-language
   reasons come from the AI & Voice lead's explanation layer and are not wired yet.
-- The risk panel is marked preview until the risk engine is connected.
+- The risk panel reads the backend risk route; it is a prototype dashboard view and does not apply recovery actions.
 - Custom cash-flow schedules are not yet editable in the UI; the preset terms A and B are.

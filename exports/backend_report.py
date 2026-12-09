@@ -24,7 +24,7 @@ import sakhi_client as sc  # noqa: E402
 from call_log import normalize_backend_rows  # noqa: E402
 from openpyxl import Workbook  # noqa: E402
 from openpyxl.styles import Alignment, Font, PatternFill  # noqa: E402
-from report_builder import INDIGO, _table  # noqa: E402
+from reportlab.lib import colors  # noqa: E402
 from reportlab.graphics.barcode.qr import QrCodeWidget  # noqa: E402
 from reportlab.graphics.shapes import Drawing  # noqa: E402
 from reportlab.lib.pagesizes import A4  # noqa: E402
@@ -33,12 +33,33 @@ from reportlab.lib.units import mm  # noqa: E402
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer  # noqa: E402
 
 NA = "NOT AVAILABLE"
+INDIGO_HEX = "243B64"
+INDIGO = colors.HexColor(f"#{INDIGO_HEX}")
 PAYOUT_FIELDS = ("gross", "retention", "liability", "net", "surplus_share")
 _STATUSES = {"draft", "acknowledged", "approved", "paid_confirmed", "paused_dispute"}
 
 
 class ReportMismatch(ValueError):
     """The figures from different backend routes disagree, or do not reconcile. No report is produced."""
+
+
+def _table(rows, widths):
+    """Build a consistently styled ReportLab table for the backend export."""
+    from reportlab.platypus import Table, TableStyle
+
+    table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), INDIGO),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#ccd4df")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    return table
 
 
 def _is_int(v) -> bool:
@@ -176,7 +197,7 @@ def _held(s):
 
 def build_backend_xlsx(s: dict, path) -> Path:
     validate_backend_report(s)
-    meta = s["meta"]; wb = Workbook(); hf, hfont = PatternFill("solid", fgColor=INDIGO), Font(bold=True, color="FFFFFF")
+    meta = s["meta"]; wb = Workbook(); hf, hfont = PatternFill("solid", fgColor=INDIGO_HEX), Font(bold=True, color="FFFFFF")
 
     def sheet(title, head, rows, widths):
         ws = wb.create_sheet(title); ws.append(head)

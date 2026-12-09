@@ -1,4 +1,4 @@
-# Initial API contract (stubs)
+# Sakhi Sutra API contract
 
 Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` and `/openapi/agent-tools.json`. Send `X-API-Key` with every route except `GET /health`.
 
@@ -42,9 +42,9 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 ## Important implementation notes
 
 - OpenAPI uses JSON, snake_case, and string IDs. Money is whole-rupee integers.
-- Attendance currently stores hundredths of an hour as an integer; this avoids floating point and needs to be documented in the final contract before Person 3 consumes hour payloads.
+- Attendance stores hundredths of an hour as an integer (for example, 450 means 4.5 hours); the voice adapter converts exact decimal text to this representation.
 - The Section 5 sample lists six stitching-skilled members, four assigned plus Kavita and Savitri on the bench. This seed assigns the four core stitchers and leaves helpers unassigned until an approved recovery action.
-- This route layer is intentionally a first contract draft. The supplied handoff route list has no payload schemas for many operations; stub bodies use a generic `{ "data": {} }` envelope pending agreement with Persons 2 and 3.
+- Some prototype routes still use a generic `{ "data": {} }` envelope. Check each route's OpenAPI schema and the route notes below before adding a client.
 
 ## Costing and offer (implemented)
 
@@ -89,7 +89,7 @@ All routes still require the service `X-API-Key`. For dashboard operations, obta
 
 ## Reliability data and engine tests (implemented)
 
-`POST /api/orders/{order_id}/reliability` records a leader-confirmed `delivered_on_time` boolean once per order. `POST /api/quality-checks` persists sample and defect counts. `GET /api/reliability` reports on-time delivery, rejection rate, and disputes per order with numerator/denominator counts; unmeasured percentages are `null`. No performance values are seeded. Run the deterministic engine suite with `py -m unittest discover -s tests -v` (63 tests).
+`POST /api/orders/{order_id}/reliability` records a leader-confirmed `delivered_on_time` boolean once per order. `POST /api/quality-checks` persists sample and defect counts. `GET /api/reliability` reports on-time delivery, rejection rate, and disputes per order with numerator/denominator counts; unmeasured percentages are `null`. No performance values are seeded. Run the combined Python suite with `py -m unittest discover -s tests -v`.
 
 ## Recovery Agent tools and number validation
 
@@ -97,7 +97,7 @@ All routes still require the service `X-API-Key`. For dashboard operations, obta
 
 `app.engines.number_validation.validate_agent_numbers(agent_output, tool_results)` checks digit-form and common English number-word claims against the tool results. `app.engines.recovery_agent.validate_recovery_output` also checks the proposal JSON and ensures every option's projected finish, shortfall, risk band, and affected people exactly match that same option's tool result. `POST /api/orders/{order_id}/recovery/agent-propose` calls Lyzr, retries one invalid response with validator feedback, saves each attempt in `agent_traces`, then creates a pending proposal from server-computed results. It never approves or executes. The route requires `LYZR_API_KEY` and `LYZR_AGENT_ID` in the server environment; see `docs/recovery-agent-instructions.md` and the [Lyzr inference API](https://docs.lyzr.ai/agent-apis/agents/Chat).
 
-`docs/recovery-agent-evaluation.csv` contains the required 20 real-agent scenarios. They remain `NOT_RUN` until the configured Lyzr agent is actually exercised; local unit tests do not count as Lyzr evaluations.
+`docs/recovery-agent-evaluation.csv` records live and automated status separately. RA-01 through RA-11 and RA-20 have live evidence; RA-12 through RA-19 are unit-tested fault-injection cases and remain `NOT_RUN` live. A unit-test pass is not a live Lyzr evaluation.
 
 ## Leader Today queue contract
 

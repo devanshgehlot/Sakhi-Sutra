@@ -768,6 +768,12 @@ async function exportReport(format) {
     const r = await fetch(`${S.base.replace(/\/$/, "")}/api/orders/${S.orderId}/report?format=${format}`, {
       headers: { "X-API-Key": S.apiKey, "X-Sakhi-Session": S.session },
     });
+    const contentType = r.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const data = await r.json().catch(() => ({}));
+      if (data.stub) throw new Error("Report downloads are not implemented by the API yet.");
+      throw new Error(data.detail || "The API did not return a downloadable report.");
+    }
     if (!r.ok) throw new Error(`report ${r.status}`);
     return r.blob();
   });

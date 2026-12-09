@@ -1,23 +1,23 @@
-# Testing report: backend integration update
+# Testing report: integrated branch
 
-Sandbox: Node 22, Python 3.12, **no internet, no FastAPI**, so Person 1's backend could NOT be started and `npm install` / `next build` could NOT be run.
+Last local integration run: 2026-12-10, Windows, Python 3.14.
 
-## Actually run (all passed)
+## Verified in this workspace
+
 | Command | Result |
 |---|---|
-| `python -m unittest discover -s tests -p "test_*.py"` | **145 run, 145 passed, 0 failed** |
-| `npm test` (buyer privacy + backend order mapper) | **6 run, 6 passed** |
-| `python phone-experience/template_validator.py` | OK |
-| Buyer pages + new server route: syntax/import check (esbuild) | OK (5 files). **Not a Next.js build** |
-| `python integration/live_smoke_test.py` with no key | exits with a clear config error |
-| `python exports/build_backend_report.py --snapshot-json ...` | Excel + PDF built; PDF page 1 viewed |
+| `.venv\\Scripts\\python.exe -m unittest discover -s tests -v` | **189 passed, 0 failed** |
+| `.venv\\Scripts\\python.exe phone-experience/template_validator.py` | OK |
+| Import `app.main` and construct FastAPI application | OK |
 
-## What the integration tests are (and are not)
-New tests (client, voice call, quality, backend report) run over real HTTP against `tests/fake_backend.py`, **a stand-in I wrote from Person 1's code**. They prove: correct headers, bodies and status-code handling (401, 403, 409, 422, 423), 3-strike lockout, verbatim reading, read-back before saving, hours conversion, leader-session quality checks, report cross-checks and refusal on mismatch, no secret in snapshots.
-They do **not** prove the real backend behaves the same. **The real check is `python integration/live_smoke_test.py` (PENDING: you run it).**
+Node.js and npm are not installed in this workspace, so the buyer portal's `npm test` and Next.js build could not be run here. The buyer proxy and browser flow have not been checked against the live Render service.
+
+## Limits of these checks
+
+The Python integration tests use `tests/fake_backend.py`, a stand-in for HTTP contract behavior. They cover authentication headers, common status handling, lockout, voice read-back, hours conversion, quality checks, and report reconciliation. They do not verify a live telephony call, provider keypad capture, real photo evaluation, or the buyer portal.
 
 ## NOT verified
-* Any call to the real backend, the real Render deployment, or the real `/voice` OpenAPI spec as Lyzr sees it.
+* Person 4's `integration/live_smoke_test.py` against the Render backend.
 * Telephony, Lyzr, a real phone call, keypad capture, stop-recording, 30-day deletion.
 * Photo evaluation (no photos, no model call); evaluation table is still pending.
 * Next.js build, the buyer server route against a running backend, buyer link in a browser.

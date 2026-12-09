@@ -7,9 +7,15 @@ import { mapBackendOrderToBuyer } from '@/services/buyerBackend.js';
 export async function GET(_request, { params }) {
   const base = process.env.SAKHI_API_BASE;
   const key = process.env.SAKHI_API_KEY;
-  if (!base || !key) return NextResponse.json({ error: 'backend_not_configured' }, { status: 503 });
-  const id = params.token;
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return NextResponse.json({ error: 'bad_order_id' }, { status: 400 });
+  const linksRaw = process.env.SAKHI_BUYER_LINKS;
+  if (!base || !key || !linksRaw) return NextResponse.json({ error: 'buyer_link_not_configured' }, { status: 503 });
+  let links;
+  try { links = JSON.parse(linksRaw); } catch { return NextResponse.json({ error: 'buyer_link_not_configured' }, { status: 503 }); }
+  const token = params.token;
+  const id = links && typeof links === 'object' && !Array.isArray(links) ? links[token] : null;
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{24,128}$/.test(token) || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    return NextResponse.json({ error: 'link_not_found' }, { status: 404 });
+  }
   try {
     const s = await fetch(`${base}/api/auth/buyer?order_id=${encodeURIComponent(id)}`, { method: 'POST', headers: { 'X-API-Key': key }, cache: 'no-store' });
     if (!s.ok) return NextResponse.json({ error: 'buyer_session_failed' }, { status: s.status === 401 ? 502 : s.status });
