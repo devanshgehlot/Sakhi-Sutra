@@ -114,6 +114,12 @@ class RiskToolIntegrationTests(unittest.TestCase):
         self.assertIn('"valid": false', traces[0].validator_result)
 
     def test_agent_proposal_is_traced_persisted_and_still_waits_for_leader(self):
+        # An inactive earlier stage can have a larger risk percentage than
+        # stitching; recovery must select a team with active members today.
+        self.db.add(Stage(id="stage-cutting", order_id="order-test", stage="cutting",
+            qty=200, piece_rate=12, start_day=1, end_day=2, base_daily_target=50))
+        self.db.add(Team(id="team-cutting", order_id="order-test", stage="cutting"))
+        self.db.commit()
         before_members = self.db.query(TeamMember).count()
         output = {"options": [
             {"type": "lend_helpers", "projected_finish": 194, "shortfall": 6,
@@ -135,6 +141,7 @@ class RiskToolIntegrationTests(unittest.TestCase):
         finally:
             settings.lyzr_api_key, settings.lyzr_agent_id = old_key, old_agent
         self.assertTrue(result["requires_leader_approval"])
+        self.assertEqual(result["team_id"], "team-stitching")
         self.assertEqual(result["recommended"], "lend_helpers")
         self.assertEqual(result["options"]["lend_helpers"]["helpers"], ["5", "6"])
         self.assertEqual(self.db.query(Proposal).count(), 1)
