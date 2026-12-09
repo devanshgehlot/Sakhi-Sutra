@@ -1,0 +1,8 @@
+node_modules/
+.next/
+exports/output/
+__pycache__/
+*.pyc
+.env.local
+*.snapshot.json
+my_draft.json
