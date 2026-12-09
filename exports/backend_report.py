@@ -5,7 +5,7 @@ WHAT THE BACKEND ACTUALLY GIVES TODAY (read from api-contract.md and app/routers
   * POST /api/orders/{id}/settlement/draft returns stage pools, unallocated pools, surplus_total and payout lines. It is a MUTATING call (it creates
     the wage run on first use), so this module never calls it by itself: pass the leader's saved draft response, or opt in with call_draft=True.
   * GET /api/members/{id}/statement (leader session) returns each member's payout lines. Used to cross-check the draft figures.
-  * GET /api/orders/{id} gives quote-time costing (planned). GET /api/ledger/verify gives the ledger check. GET /api/calls is a STUB.
+  * GET /api/orders/{id} gives quote-time costing (planned). GET /api/ledger/verify gives the ledger check. GET /api/calls returns persisted voice events; it does not provide recordings or transcript text.
   * NOT available from the backend: approved hours per member, which stage a payout belongs to, income received and actual materials (these are
     inputs to the draft call and are not stored or readable), overrides/votes list, a disputes list (only lines paused by a dispute are visible).
 Those items appear in the report as "NOT AVAILABLE" with the reason. Totals are checked for reconciliation; nothing is recalculated or invented.

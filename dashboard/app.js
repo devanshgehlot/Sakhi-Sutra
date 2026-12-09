@@ -20,6 +20,7 @@ const S = {
   votes: { price_override: null, rules: null, payout_approval: null },
   rules: null,
   boothMessage: "",
+  voicePreview: null,
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -434,6 +435,60 @@ async function todayView() {
   <div class="card">${items || '<p class="muted">Nothing needs a decision right now.</p>'}</div>`;
 }
 
+async function qualityView() {
+  const [result, risk] = await Promise.all([
+    api("GET", `/api/quality-checks?order_id=${encodeURIComponent(S.orderId)}&limit=100`),
+    api("GET", `/api/orders/${S.orderId}/risk`),
+  ]);
+  const teams = risk.teams || [];
+  return `<h1>Quality checks</h1>
+    <p class="lead">Record leader-reviewed samples and inspect the recorded history. Photo review is not automated.</p>
+    <div class="card"><h2>Record sample</h2><div class="row">
+      <label>Team<select id="quality-team">${teams.map(t => `<option value="${esc(t.team_id)}">${esc(t.stage)} (${esc(t.team_id)})</option>`).join("")}</select></label>
+      <label>Day<input id="quality-day" type="number" min="1" value="${Math.max(1, S.order?.current_day || 1)}"></label>
+      <label>Sample size<input id="quality-sample" type="number" min="0" value="10"></label>
+      <label>Defects<input id="quality-defects" type="number" min="0" value="0"></label>
+      <label>Defect tag<input id="quality-tag" placeholder="optional"></label>
+      <label>Cause code<input id="quality-cause" placeholder="optional"></label>
+      <label>Photo URL<input id="quality-photo" type="url" placeholder="optional evidence URL"></label>
+    </div><button class="primary" data-action="record-quality" type="button">Save leader-reviewed sample</button></div>
+    <div class="card"><h2>Recorded checks (${result.count})</h2>${genericTable(result.checks)}</div>`;
+}
+
+async function recoveryView() {
+  const result = await api("GET", `/api/agent-traces?order_id=${encodeURIComponent(S.orderId)}&limit=50`);
+  return `<h1>Recovery agent traces</h1><p class="lead">Saved agent inputs, tool calls, output and validator results for this order.</p>
+    ${result.traces.length ? result.traces.map(t => `<article class="card"><h2>${esc(t.agent)} <span class="muted small">${esc(t.id)}</span></h2>
+      <h3>Validator</h3><pre class="mono">${esc(pretty(t.validator_result))}</pre>
+      <h3>Inputs</h3><pre class="mono">${esc(JSON.stringify(t.inputs, null, 2))}</pre>
+      <h3>Tool calls</h3><pre class="mono">${esc(JSON.stringify(t.tool_calls, null, 2))}</pre>
+      <h3>Output</h3><pre class="mono">${esc(JSON.stringify(t.output, null, 2))}</pre></article>`).join("") : '<div class="card muted">No recovery-agent traces have been saved for this order.</div>'}`;
+}
+
+async function callsView() {
+  const result = await api("GET", "/api/calls?limit=100");
+  const rows = result.calls.map(c => ({
+    time: c.ts, member: c.member_name ? `${c.member_name} (${c.member_id})` : (c.member_id || "unknown"),
+    language: c.language, events: (c.steps_taken || []).join(", "),
+    transcript: c.transcript_ref || "not captured", outcome: c.outcome,
+  }));
+  return `<h1>Call log</h1><p class="lead">${result.count} persisted voice events. Entries represent individual events; this backend does not store audio or transcripts yet.</p>
+    <div class="card">${genericTable(rows)}</div>`;
+}
+
+function voiceView() {
+  return `<h1>Voice message preview</h1><p class="lead">Authenticate as the member first. The preview uses the backend's current prepared sentence.</p>
+    <div class="card"><h2>Member verification</h2><div class="row">
+      <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
+      <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="member PIN"></label>
+      <button data-action="booth-verify" type="button">Verify member</button>
+    </div>${S.voiceSession ? `<p class="small">Verified member ${esc(S.voiceMember)}. Session is held in memory for this page.</p>
+      <div class="row"><label>Topic<select id="voice-topic">${["todays_target","team_progress","my_hours","my_earnings","payout_status","dispute_ack","callback_ack"].map(x=>`<option value="${x}">${x.replace(/_/g," ")}</option>`).join("")}</select></label>
+      <label>Language<select id="voice-language"><option value="en">English</option></select></label>
+      <button class="primary" data-action="voice-preview" type="button">Fetch prepared message</button></div>` : ""}
+      ${S.voicePreview ? `<div class="banner info" role="status">${esc(S.voicePreview)}</div>` : ""}</div>`;
+}
+
 /* ---------- order health ---------- */
 
 function genericTable(rows) {
@@ -501,6 +556,8 @@ async function fairnessView() {
     <p class="small">${verify.ok
       ? '<span class="badge ok">Verified</span> ' + esc(verify.entries_checked) + " entries checked."
       : '<span class="badge urgent">Broken</span> First broken sequence ' + esc(verify.first_broken_seq) + ": " + esc(verify.reason)}</p>
+    <button class="danger" data-action="ledger-tamper" type="button">Run demo tamper check</button>
+    <p class="muted small">This deliberately alters ledger entry 1. Use only in demo data, then reset the demo to restore it.</p>
   </div>
   <div class="card">
     <h2>Value received this draft</h2>
@@ -559,6 +616,10 @@ const VIEWS = {
   rules: rulesView,
   allocation: async () => allocationView(),
   today: todayView,
+  quality: qualityView,
+  recovery: recoveryView,
+  calls: callsView,
+  voice: voiceView,
   health: healthView,
   fairness: fairnessView,
   settlement: settlementView,
@@ -653,6 +714,36 @@ const handlers = {
       toast(`Member ${member} verified.`);
       go(S.view);
     }
+  },
+
+  async "voice-preview"() {
+    const topic = $("#voice-topic").value;
+    const language = $("#voice-language").value;
+    const res = await run("Voice message", () => api("GET", `/voice/message?member_id=${encodeURIComponent(S.voiceMember)}&topic=${encodeURIComponent(topic)}&language=${encodeURIComponent(language)}`, undefined, { voice: true }));
+    if (res) { S.voicePreview = res.text; go("voice"); }
+  },
+
+  async "record-quality"() {
+    const sample = Number($("#quality-sample").value);
+    const defects = Number($("#quality-defects").value);
+    if (!Number.isInteger(sample) || !Number.isInteger(defects) || sample < 0 || defects < 0 || defects > sample) {
+      toast("Enter whole-number counts with defects no greater than sample size.", true); return;
+    }
+    const body = { data: {
+      team_id: $("#quality-team").value, day: Number($("#quality-day").value),
+      sample_size: sample, defects,
+      defect_tag: $("#quality-tag").value.trim() || null,
+      cause_code: $("#quality-cause").value.trim() || null,
+      photo_url: $("#quality-photo").value.trim() || null,
+    }};
+    const res = await run("Quality check", () => api("POST", "/api/quality-checks", body));
+    if (res) { toast("Leader-reviewed sample recorded."); go("quality"); }
+  },
+
+  async "ledger-tamper"() {
+    if (!confirm("This demo action intentionally corrupts ledger entry 1. Continue only on demo data?")) return;
+    const res = await run("Demo tamper", () => api("POST", "/api/admin/tamper", { data: { seq: 1 } }));
+    if (res) { toast("Demo tamper applied; refresh to see the failed integrity check."); go("fairness"); }
   },
 
   async "booth-cast"(el) {

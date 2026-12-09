@@ -13,9 +13,9 @@ from app.dependencies import require_api_key, require_identity, require_roles
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
-                        MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
-                        TeamMember, Vote, QualityCheck, ReliabilityRecord)
+from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+                        Member, MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
+                        TeamMember, Vote, QualityCheck, ReliabilityRecord, AgentTrace)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
@@ -629,8 +629,11 @@ def quality_check(payload: GenericPayload, db: Session = Depends(get_db),
         raise HTTPException(422, detail="sample_size and defects must be non-negative integers")
     if defects > sample_size:
         raise HTTPException(422, detail="defects cannot exceed sample_size")
+    day = data.get("day", 1)
+    if isinstance(day, bool) or not isinstance(day, int) or day < 1:
+        raise HTTPException(422, detail="day must be a positive integer")
     check_id = str(uuid4())
-    row = QualityCheck(id=check_id, team_id=team.id, day=data.get("day", 1),
+    row = QualityCheck(id=check_id, team_id=team.id, day=day,
         sample_size=sample_size, defects=defects, defect_tag=data.get("defect_tag"),
         cause_code=data.get("cause_code"), photo_url=data.get("photo_url"),
         first_article=bool(data.get("first_article", False)), decided_by=identity.get("sub"))
@@ -1372,7 +1375,59 @@ def payout_receipt(payout_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/calls")
-def calls(identity: dict = Depends(require_roles("leader"))): return stub("calls", calls=[])
+def calls(limit: int = 100, db: Session = Depends(get_db),
+          identity: dict = Depends(require_roles("leader"))):
+    """Return persisted voice events; each row is an event, not a full recording."""
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    rows = db.query(CallLog).order_by(CallLog.ts.desc(), CallLog.id.desc()).limit(limit).all()
+    members = {m.id: m for m in db.query(Member).filter(
+        Member.id.in_([r.member_id for r in rows if r.member_id])).all()}
+    return {"calls": [{
+        "id": row.id, "member_id": row.member_id,
+        "member_name": members[row.member_id].name if row.member_id in members else None,
+        "ts": row.ts.isoformat() + "Z", "language": row.language,
+        "steps_taken": row.steps_taken or [], "transcript_ref": row.transcript_ref,
+        "outcome": row.outcome,
+    } for row in rows], "count": len(rows), "stub": False}
+
+
+@router.get("/quality-checks")
+def list_quality_checks(order_id: str | None = None, limit: int = 100,
+                        db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    query = db.query(QualityCheck).join(Team, QualityCheck.team_id == Team.id)
+    if order_id:
+        if not db.get(Order, order_id):
+            raise HTTPException(404, detail="Order not found")
+        query = query.filter(Team.order_id == order_id)
+    rows = query.order_by(QualityCheck.day.desc(), QualityCheck.id.desc()).limit(limit).all()
+    teams = {t.id: t for t in db.query(Team).filter(Team.id.in_([r.team_id for r in rows])).all()}
+    return {"checks": [{"id": r.id, "team_id": r.team_id,
+        "stage": teams[r.team_id].stage if r.team_id in teams else None,
+        "order_id": teams[r.team_id].order_id if r.team_id in teams else None,
+        "day": r.day, "sample_size": r.sample_size, "defects": r.defects,
+        "defect_tag": r.defect_tag, "cause_code": r.cause_code,
+        "photo_url": r.photo_url, "first_article": r.first_article,
+        "decided_by": r.decided_by} for r in rows], "count": len(rows), "stub": False}
+
+
+@router.get("/agent-traces")
+def agent_traces(order_id: str, limit: int = 50, db: Session = Depends(get_db),
+                 identity: dict = Depends(require_roles("leader"))):
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    rows = db.query(AgentTrace).filter(AgentTrace.agent == "recovery_agent").order_by(
+        AgentTrace.id.desc()).limit(500).all()
+    rows = [r for r in rows if (r.inputs or {}).get("order_id") == order_id][:limit]
+    return {"traces": [{"id": r.id, "agent": r.agent, "inputs": r.inputs,
+        "tool_calls": r.tool_calls, "output": r.output,
+        "validator_result": r.validator_result} for r in rows],
+        "count": len(rows), "stub": False}
 
 
 @router.get("/orders/{order_id}/report")

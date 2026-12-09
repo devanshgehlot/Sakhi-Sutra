@@ -34,7 +34,7 @@ Separate from the sample-based schema above, because the real backend does not r
 * `GET /api/orders/{id}/report` is a **stub** (no data). The only source of stage pools is the response of `POST /api/orders/{id}/settlement/draft` (which creates a wage run, so this code never calls it: pass the response with `--draft-json`).
 * Payout lines are re-read from `GET /api/members/{id}/statement` and must equal the draft response, or the report is refused.
 * Income received and actual materials are **not stored** by the backend: pass `--revenue-received` and `--materials-actual` (same values given when drafting) or they print as "not available".
-* **Not available:** approved hours per member, stage of each payout line, member names, a list of overrides (pass `--vote-id`), disputes not tied to a payout line, and the call log (`GET /api/calls` is a stub). They appear on a "Not available" sheet.
+* **Not available:** approved hours per member, stage of each payout line, member names for payout lines, a list of overrides (pass `--vote-id`), and disputes not tied to a payout line. The call log is available as individual persisted voice events, but audio/transcripts are not captured.
 * Reconciliation: payout gross + unallocated pools = stage pools; net = gross - retention - liability; surplus shares = surplus total; integers only. The ledger result is read live from `GET /api/ledger/verify`.
 * The QR/verify address defaults to `{base}/api/ledger/verify`, which needs the API key and a leader session: **a phone cannot open it**. Person 3's ledger page URL is needed (`--verify-url`).
 Run: `python exports/build_backend_report.py --order-id order-school-shirts --member-ids 1-10 --draft-json draft.json --revenue-received 56000 --materials-actual 29000`
@@ -42,6 +42,6 @@ Run: `python exports/build_backend_report.py --order-id order-school-shirts --me
 ## Reports from the REAL backend (`backend_report.py`, `build_backend_report.py`)
 `GET /api/orders/{id}/report` is still a **stub**, so it is not used for figures. The report is built from: the leader's saved `settlement/draft` response (stage pools, unallocated pools, surplus_total, payout lines),
 each member's `GET /api/members/{id}/statement` (cross-check: figures must match or no report is made), `GET /api/orders/{id}` (planned costing), `GET /api/ledger/verify` and `GET /api/calls`.
-**Not available from the backend** (shown as NOT AVAILABLE with the reason): approved hours per member, stage per payout, income received and actual materials (inputs to the draft call, not stored), overrides/votes, disputes other than paused lines, the call log (stub).
+**Not available from the backend** (shown as NOT AVAILABLE with the reason): approved hours per member, stage per payout, income received and actual materials (inputs to the draft call, not stored), overrides/votes, disputes other than paused lines, call recordings/transcripts.
 `settlement/draft` changes backend state, so the builder never calls it unless `--call-draft` is given. Overhead appears only as "implied by backend surplus" when revenue, materials and surplus are all known.
 The sample-data report (`report_builder.py`, schema v2 above) is unchanged and keeps its SAMPLE stamp.

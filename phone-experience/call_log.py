@@ -58,13 +58,11 @@ def unknown_steps(steps: list[str]) -> list[str]:
 
 
 def normalize_backend_rows(response: dict) -> dict:
-    """Reads a GET /api/calls response. TODAY that route is a STUB that always returns an empty list (even though the voice routes do write
-    CallLog rows), so `available` is False and nothing is invented. When Person 1 implements it, rows are expected in the model shape:
-    id, member_id, ts, language, steps_taken, transcript_ref, outcome."""
+    """Read persisted event rows from GET /api/calls without treating missing transcripts as recordings."""
     if not isinstance(response, dict):
         raise ValueError("call log response must be an object")
     if response.get("stub") is True:
-        return {"available": False, "reason": "GET /api/calls is still a stub on the backend (returns no rows)", "rows": []}
+        return {"available": False, "reason": "GET /api/calls is still a stub on this backend", "rows": []}
     rows = []
     for r in response.get("calls", []):
         missing = [k for k in ("member_id", "ts", "language", "steps_taken", "outcome") if k not in r]

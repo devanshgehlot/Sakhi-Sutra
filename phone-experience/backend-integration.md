@@ -35,9 +35,9 @@ Decision for the team: either Person 1 adopts `renderer.py` (single source) or t
 1. `team_id` is required by log-hours/report-count, but no route tells the agent the caller's team (`/voice/verify` returns only `member_id` and `role`). Suggest returning `team_id` from verify, or defaulting it from the member's assignment (as `/voice/message` already does).
 2. `hours` is in hundredths. A Lyzr model would have to turn "4.5" into 450: that is arithmetic by an LLM. Suggest accepting decimal hours (or `hours_text`) and converting in code. `voice_backend.hours_to_hundredths` is the exact-decimal reference.
 3. **No consent route.** `Member.consent_voice` exists but nothing sets it, and `call_log` has no consent field or consent step. The consent line cannot be recorded server-side yet.
-4. `GET /api/calls` is a **stub** (always empty) although the voice routes write `CallLog` rows.
+4. `GET /api/calls?limit=100` returns persisted `CallLog` event rows (one row per event). Audio and transcript capture are still not implemented.
 5. `/voice/dispute` is not tied to a payout line (`payout_line_id` is null) while the PDF says a dispute pauses one line (the statement-ack and `/api/disputes` routes do that).
 6. The `/voice/verify` 401 text contains a number ("Attempts remaining: 2"); fine for logs, must not be read aloud.
 7. Sentences differ from Appendix C (table above). 8. `.env.example` uses `DATABASE_URL`/`CORS_ORIGINS` but settings read `SAKHI_`-prefixed names, and the API key silently defaults to a public development value if unset: set `SAKHI_API_KEY` on every deployment.
 **Person 2 (Lyzr)**: set `X-API-Key` as a static tool header (do not let the model fill it); pass the verify `session_token` as `X-Voice-Session` on later tools; read `text` verbatim; never read the "Attempts remaining" detail; keypad capture still unconfirmed; do the hours conversion in code, not in the model.
-**Person 3**: call-log screen can read `GET /api/calls` only after Person 1 implements it.
+**Person 3**: call-log screen reads `GET /api/calls`; transcript references remain empty unless a future telephony provider records them.

@@ -25,5 +25,5 @@ To call the real API, set `SAKHI_API_BASE` and `SAKHI_API_KEY` in the process en
 
 - No phone number, telephony provider, keypad capture adapter, or real-call test is included.
 - The PIN and phone logic is tested against a stand-in backend; a real-provider run remains outstanding.
-- Consent is not persisted by the backend, and `GET /api/calls` remains a stub.
+- Consent is not persisted by the backend. `GET /api/calls` now returns persisted event rows, but these are not recordings and transcript references remain empty.
 - Voice templates are a prototype; compare them with `backend_sentences_fixture.json` before using the local renderer.
