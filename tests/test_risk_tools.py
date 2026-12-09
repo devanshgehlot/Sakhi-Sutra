@@ -5,6 +5,7 @@ import json
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from fastapi import HTTPException
 
 from app.agent_traces import run_and_trace_recovery_agent
 from app.config import settings
@@ -71,6 +72,41 @@ class RiskToolIntegrationTests(unittest.TestCase):
         self.assertEqual(result["shortfall"], 6)
         self.assertEqual(result["who_is_affected"], ["5", "6"])
         self.assertEqual(before, after)
+
+    def test_no_helpers_are_offered_when_bench_is_assigned_elsewhere(self):
+        self.db.add(Team(id="team-finishing", order_id="order-test", stage="finishing"))
+        for member_id in ("5", "6"):
+            self.db.add(TeamMember(member_id=member_id, team_id="team-finishing",
+                role="member", from_day=7, to_day=10, is_helper=False))
+        self.db.commit()
+        result = get_shortfall("order-test", "team-stitching", self.db)
+        self.assertEqual(result["available_helpers"], [])
+
+    def test_helper_assigned_to_another_team_cannot_be_simulated(self):
+        self.db.add(Team(id="team-finishing", order_id="order-test", stage="finishing"))
+        self.db.add(TeamMember(member_id="5", team_id="team-finishing",
+            role="member", from_day=7, to_day=10, is_helper=False))
+        self.db.commit()
+        request = SimulateOptionRequest(order_id="order-test", team_id="team-stitching",
+            option="lend_helpers", helpers=["5"])
+        with self.assertRaises(HTTPException) as raised:
+            simulate_option(request, self.db)
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_one_day_extension_uses_the_tool_computed_result(self):
+        result = simulate_option(SimulateOptionRequest(order_id="order-test",
+            team_id="team-stitching", option="extend_deadline", extend_days=1), self.db)
+        self.assertEqual(result["days_left_after_option"], 5)
+        self.assertEqual(result["projected_finish"], 182)
+        self.assertEqual(result["shortfall"], 18)
+
+    def test_higher_recent_rejection_rate_increases_projected_shortfall(self):
+        check = self.db.get(QualityCheck, "quality-1")
+        check.defects = 50
+        self.db.commit()
+        result = get_shortfall("order-test", "team-stitching", self.db)
+        self.assertEqual(result["recent_reject_rate"], 0.5)
+        self.assertEqual(result["shortfall"], 75)
 
     def test_order_risk_route_uses_the_same_engine_result(self):
         result = risk_route("order-test", self.db, {"role": "leader"})
@@ -156,6 +192,23 @@ class RiskToolIntegrationTests(unittest.TestCase):
         self.assertEqual(self.db.query(Proposal).count(), 1)
         self.assertEqual(self.db.query(AgentTrace).count(), 1)
         self.assertEqual(self.db.query(TeamMember).count(), before_members)
+
+    def test_no_shortfall_stops_before_lyzr_and_creates_no_proposal(self):
+        self.db.add(TeamEntry(id="entry-completes-stage", team_id="team-stitching",
+            day=6, qty=116, reported_by="lead", source="leader", status="approved"))
+        self.db.commit()
+        old_key, old_agent = settings.lyzr_api_key, settings.lyzr_agent_id
+        settings.lyzr_api_key, settings.lyzr_agent_id = "configured", "test-agent"
+        try:
+            with patch("app.routers.api.call_recovery_agent") as call_agent:
+                with self.assertRaises(HTTPException) as raised:
+                    agent_recovery_proposal("order-test", self.db,
+                        {"sub": "leader", "role": "leader"})
+        finally:
+            settings.lyzr_api_key, settings.lyzr_agent_id = old_key, old_agent
+        self.assertEqual(raised.exception.status_code, 409)
+        call_agent.assert_not_called()
+        self.assertEqual(self.db.query(Proposal).count(), 0)
 
 
 if __name__ == "__main__":

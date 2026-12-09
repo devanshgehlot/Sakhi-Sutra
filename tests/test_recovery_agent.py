@@ -54,10 +54,10 @@ class RecoveryOutputTests(unittest.TestCase):
 
     def test_fabricated_result_is_rejected(self):
         output = valid_output()
-        output["options"][0]["shortfall"] = 9
+        output["options"][0]["projected_finish"] = 999
         result = validate_recovery_output(output, TOOL_RESULTS)
         self.assertFalse(result["valid"])
-        self.assertIn(9, result["number_check"]["unsupported_numbers"])
+        self.assertIn(999, result["number_check"]["unsupported_numbers"])
 
     def test_number_from_another_option_cannot_be_reused(self):
         tools = {"options": {"lend_helpers": {
@@ -84,6 +84,42 @@ class RecoveryOutputTests(unittest.TestCase):
         output["buyer_message_draft"] = "Please allow more time."
         result = validate_recovery_output(output, TOOL_RESULTS)
         self.assertFalse(result["valid"])
+
+    def test_missing_tool_projection_is_rejected_for_human_review(self):
+        tools = {"options": {"lend_helpers": {
+            "shortfall": 6, "risk_band": "low", "who_is_affected": ["5", "6"]}}}
+        result = validate_recovery_output(valid_output(), tools)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("projected_finish differs" in error for error in result["errors"]))
+
+    def test_invalid_tool_risk_band_is_rejected(self):
+        tools = {"options": {"lend_helpers": {
+            "projected_finish": 194, "shortfall": 6, "risk_band": "critical",
+            "who_is_affected": ["5", "6"]}}}
+        output = valid_output()
+        output["options"][0]["risk_band"] = "critical"
+        result = validate_recovery_output(output, tools)
+        self.assertFalse(result["valid"])
+        self.assertTrue(any("risk_band is unsupported" in error for error in result["errors"]))
+
+    def test_spelled_unsupported_number_in_explanation_is_rejected(self):
+        output = valid_output()
+        output["options"][0]["explanation"] = "Three helpers leave 6 pieces."
+        result = validate_recovery_output(output, TOOL_RESULTS)
+        self.assertFalse(result["valid"])
+        self.assertIn(3, result["number_check"]["unsupported_numbers"])
+
+    def test_first_valid_agent_response_is_accepted_in_one_attempt(self):
+        calls = []
+
+        def invoke(errors):
+            calls.append(errors)
+            return valid_output()
+
+        result = run_with_one_retry(invoke, TOOL_RESULTS)
+        self.assertTrue(result["accepted"])
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(calls, [[]])
 
     def test_retries_once_then_accepts_corrected_output(self):
         calls = []
