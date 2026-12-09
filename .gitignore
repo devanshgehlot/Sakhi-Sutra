@@ -2,5 +2,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .env
+.env.local
+.next/
+node_modules/
 .pytest_cache/
 *.db
+exports/output/
+*.snapshot.json
+my_draft.json
