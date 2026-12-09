@@ -234,6 +234,50 @@ class RiskToolIntegrationTests(unittest.TestCase):
         self.assertEqual(self.db.query(TeamMember).count(), before_members)
         self.assertEqual(self.db.query(AgentTrace).count(), 2)
 
+    def test_no_helper_scenario_retries_with_exact_available_option_allowlist(self):
+        for member_id in ("5", "6"):
+            self.db.add(TeamMember(member_id=member_id, team_id="team-stitching",
+                role="member", from_day=3, to_day=10, is_helper=False))
+        self.db.commit()
+        calls = []
+
+        def fake_lyzr(*, session_id, message):
+            calls.append(message)
+            trusted_text = message.split("Trusted tool results:\n", 1)[1]
+            trusted_text = trusted_text.split("\n\nYour previous JSON was rejected.", 1)[0]
+            trusted = json.loads(trusted_text)
+            if len(calls) == 1:
+                return json.dumps({"options": [{"type": "lend_helpers",
+                    "projected_finish": 200, "shortfall": 0, "risk_band": "low",
+                    "who_is_affected": ["5", "6"], "explanation": "Use helpers."}],
+                    "recommended": "lend_helpers", "buyer_message_draft": None})
+            options = []
+            for kind, result in trusted["options"].items():
+                options.append({"type": kind,
+                    "projected_finish": result["projected_finish"],
+                    "shortfall": result["shortfall"],
+                    "risk_band": result["risk_band"],
+                    "who_is_affected": result["who_is_affected"],
+                    "explanation": "This option matches its simulation."})
+            return json.dumps({"options": options,
+                "recommended": options[0]["type"], "buyer_message_draft": None})
+
+        old_key, old_agent = settings.lyzr_api_key, settings.lyzr_agent_id
+        settings.lyzr_api_key, settings.lyzr_agent_id = "configured", "test-agent"
+        try:
+            with patch("app.routers.api.call_recovery_agent", side_effect=fake_lyzr):
+                result = agent_recovery_proposal("order-test", self.db,
+                    {"sub": "leader", "role": "leader"})
+        finally:
+            settings.lyzr_api_key, settings.lyzr_agent_id = old_key, old_agent
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("return any option type other than: add_hours, extend_deadline", calls[0])
+        self.assertIn("Eligible helper IDs are exactly: none", calls[0])
+        self.assertIn("previous JSON was rejected", calls[1])
+        self.assertEqual(set(result["options"]), {"add_hours", "extend_deadline"})
+        self.assertEqual(self.db.query(AgentTrace).count(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

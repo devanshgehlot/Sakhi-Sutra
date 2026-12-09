@@ -853,9 +853,14 @@ def agent_recovery_proposal(order_id: str, db: Session = Depends(get_db),
         tool_calls.append({"name": "simulate_option", "request": request.model_dump(),
                            "result": result})
 
+    allowed_option_types = ", ".join(tool_results["options"])
+    available_helpers = ", ".join(shortfall_result["available_helpers"]) or "none"
     instructions = (
         "You are the Sakhi Sutra Recovery Agent. Rank the feasible options from "
         "best to worst using only the attached read-only tool results. Do not "
+        f"return any option type other than: {allowed_option_types}. "
+        "If lend_helpers is absent from that list, do not include or recommend it. "
+        f"Eligible helper IDs are exactly: {available_helpers}. "
         "calculate or invent numbers. Do not execute, approve, or change state. "
         "Return JSON only with top-level keys options, recommended, and "
         "buyer_message_draft. Each options item must have type, projected_finish, "
