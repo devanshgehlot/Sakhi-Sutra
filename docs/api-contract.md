@@ -1,4 +1,4 @@
-# Initial API contract (stubs)
+# Sakhi Sutra API contract
 
 Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` and `/openapi/agent-tools.json`. Send `X-API-Key` with every route except `GET /health`.
 
@@ -32,19 +32,19 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | POST | `/api/orders/{order_id}/settlement/draft`, `/api/orders/{order_id}/settlement/approve` | Draft / approve group settlement |
 | POST | `/api/payouts/{payout_id}/receipt` | Record receipt |
 | GET | `/api/calls` | Call log |
-| GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Report stub |
+| GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Leader-only Excel/PDF download from an already saved settlement; does not create or mutate a settlement |
 | GET | `/api/ledger/verify`; POST `/api/admin/tamper`; POST `/api/admin/reset` | Ledger/admin stubs and seed reset |
 
 ## Voice `/voice` routes
 
-`POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
+`POST /voice/consent`, `POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
 
 ## Important implementation notes
 
 - OpenAPI uses JSON, snake_case, and string IDs. Money is whole-rupee integers.
-- Attendance currently stores hundredths of an hour as an integer; this avoids floating point and needs to be documented in the final contract before Person 3 consumes hour payloads.
+- Attendance stores hundredths of an hour as an integer (for example, 450 means 4.5 hours); the voice adapter converts exact decimal text to this representation.
 - The Section 5 sample lists six stitching-skilled members, four assigned plus Kavita and Savitri on the bench. This seed assigns the four core stitchers and leaves helpers unassigned until an approved recovery action.
-- This route layer is intentionally a first contract draft. The supplied handoff route list has no payload schemas for many operations; stub bodies use a generic `{ "data": {} }` envelope pending agreement with Persons 2 and 3.
+- Some prototype routes still use a generic `{ "data": {} }` envelope. Check each route's OpenAPI schema and the route notes below before adding a client.
 
 ## Costing and offer (implemented)
 
@@ -73,7 +73,7 @@ Recovery action approval accepts a persisted `Proposal` whose `type` is a recove
 
 ## Voice tools (implemented)
 
-`POST /voice/verify` checks a salted PIN hash, returns a signed 30-minute session token, and locks the member after three failed attempts. Send the returned token as `X-Voice-Session` to the remaining voice routes. The member ID in a request must match the token. `GET /voice/message?member_id=1&topic=my_hours&language=en` returns a prepared English sentence generated from stored records; missing data produces a safe fallback. `POST /voice/log-hours` requires `member_id`, `team_id`, `hours` in hundredths, and `read_back_confirmed:true`; rendered hours retain fractional values (450 hundredths is spoken as 4.5 hours). `POST /voice/report-count` additionally requires the verified member to be that team's lead. Disputes and callbacks are persisted and call-log events are recorded. Demo seed PINs are 1001–1010 for member IDs 1–10; they are for prototype use only.
+`POST /voice/consent` records an explicit accepted/declined choice before PIN verification. Accepted choices return a signed, short-lived, single-use `consent_token`, which must be included in `POST /voice/verify`; declined choices return no token and stop the flow. Successful verification associates the consent event with that member and sets `Member.consent_voice`. This prototype logs work events, not call audio. Verification returns the assigned active team context when available, a signed 30-minute session token, and locks the member after three failed attempts. Send the returned session token as `X-Voice-Session` to the remaining voice routes. The member ID in a request must match the token. `GET /voice/message?member_id=1&topic=my_hours&language=en` returns a prepared English sentence generated from stored records; missing data produces a safe fallback. `POST /voice/log-hours` requires `member_id`, `team_id`, `hours` in hundredths, and `read_back_confirmed:true`; the voice client converts decimal hours exactly (450 hundredths is 4.5 hours). `POST /voice/report-count` additionally requires the verified member to be that team's lead. Disputes and callbacks are persisted and call-log events are recorded. Demo seed PINs are 1001–1010 for member IDs 1–10; they are for prototype use only.
 
 ## Settlement (implemented)
 
@@ -89,7 +89,7 @@ All routes still require the service `X-API-Key`. For dashboard operations, obta
 
 ## Reliability data and engine tests (implemented)
 
-`POST /api/orders/{order_id}/reliability` records a leader-confirmed `delivered_on_time` boolean once per order. `POST /api/quality-checks` persists sample and defect counts. `GET /api/reliability` reports on-time delivery, rejection rate, and disputes per order with numerator/denominator counts; unmeasured percentages are `null`. No performance values are seeded. Run the deterministic engine suite with `py -m unittest discover -s tests -v` (63 tests).
+`POST /api/orders/{order_id}/reliability` records a leader-confirmed `delivered_on_time` boolean once per order. `POST /api/quality-checks` persists sample and defect counts. `GET /api/reliability` reports on-time delivery, rejection rate, and disputes per order with numerator/denominator counts; unmeasured percentages are `null`. No performance values are seeded. Run the combined Python suite with `py -m unittest discover -s tests -v`.
 
 ## Recovery Agent tools and number validation
 
@@ -97,7 +97,7 @@ All routes still require the service `X-API-Key`. For dashboard operations, obta
 
 `app.engines.number_validation.validate_agent_numbers(agent_output, tool_results)` checks digit-form and common English number-word claims against the tool results. `app.engines.recovery_agent.validate_recovery_output` also checks the proposal JSON and ensures every option's projected finish, shortfall, risk band, and affected people exactly match that same option's tool result. `POST /api/orders/{order_id}/recovery/agent-propose` calls Lyzr, retries one invalid response with validator feedback, saves each attempt in `agent_traces`, then creates a pending proposal from server-computed results. It never approves or executes. The route requires `LYZR_API_KEY` and `LYZR_AGENT_ID` in the server environment; see `docs/recovery-agent-instructions.md` and the [Lyzr inference API](https://docs.lyzr.ai/agent-apis/agents/Chat).
 
-`docs/recovery-agent-evaluation.csv` contains the required 20 real-agent scenarios. They remain `NOT_RUN` until the configured Lyzr agent is actually exercised; local unit tests do not count as Lyzr evaluations.
+`docs/recovery-agent-evaluation.csv` records live and automated status separately. RA-01 through RA-11 and RA-20 have live evidence; RA-12 through RA-19 are unit-tested fault-injection cases and remain `NOT_RUN` live. A unit-test pass is not a live Lyzr evaluation.
 
 ## Leader Today queue contract
 

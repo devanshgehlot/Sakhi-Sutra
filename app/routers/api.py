@@ -1,21 +1,25 @@
 from datetime import datetime
 from hashlib import sha256
 import json
+import os
+import tempfile
 from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app.database import get_db
 from app.dependencies import require_api_key, require_identity, require_roles
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (AccessLog, Attendance, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
-                        MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
-                        TeamMember, Vote, QualityCheck, ReliabilityRecord)
+from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+                        Member, MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
+                        TeamMember, Vote, QualityCheck, ReliabilityRecord, AgentTrace)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
@@ -629,8 +633,11 @@ def quality_check(payload: GenericPayload, db: Session = Depends(get_db),
         raise HTTPException(422, detail="sample_size and defects must be non-negative integers")
     if defects > sample_size:
         raise HTTPException(422, detail="defects cannot exceed sample_size")
+    day = data.get("day", 1)
+    if isinstance(day, bool) or not isinstance(day, int) or day < 1:
+        raise HTTPException(422, detail="day must be a positive integer")
     check_id = str(uuid4())
-    row = QualityCheck(id=check_id, team_id=team.id, day=data.get("day", 1),
+    row = QualityCheck(id=check_id, team_id=team.id, day=day,
         sample_size=sample_size, defects=defects, defect_tag=data.get("defect_tag"),
         cause_code=data.get("cause_code"), photo_url=data.get("photo_url"),
         first_article=bool(data.get("first_article", False)), decided_by=identity.get("sub"))
@@ -1309,6 +1316,7 @@ def settlement_draft(order_id: str, payload: GenericPayload | None = None,
             surplus_share=amounts.get("surplus_share", 0), status="draft"))
     db.add(Event(type="wage_run", order_id=order_id,
         payload={"wage_run": wage_run, "stage_pools": stage_pools,
+                 "unallocated_stage_pools": unallocated_pools,
                  "payout_count": len(member_totals), "surplus_total": surplus_total}))
     append_ledger(db, "wage_run", {"order_id": order_id, "wage_run": wage_run,
                                     "stage_pools": stage_pools, "surplus_total": surplus_total})
@@ -1372,17 +1380,146 @@ def payout_receipt(payout_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/calls")
-def calls(identity: dict = Depends(require_roles("leader"))): return stub("calls", calls=[])
+def calls(limit: int = 100, db: Session = Depends(get_db),
+          identity: dict = Depends(require_roles("leader"))):
+    """Return persisted voice events; each row is an event, not a full recording."""
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    rows = db.query(CallLog).order_by(CallLog.ts.desc(), CallLog.id.desc()).limit(limit).all()
+    members = {m.id: m for m in db.query(Member).filter(
+        Member.id.in_([r.member_id for r in rows if r.member_id])).all()}
+    return {"calls": [{
+        "id": row.id, "member_id": row.member_id,
+        "member_name": members[row.member_id].name if row.member_id in members else None,
+        "ts": row.ts.isoformat() + "Z", "language": row.language,
+        "steps_taken": row.steps_taken or [], "transcript_ref": row.transcript_ref,
+        "outcome": row.outcome,
+    } for row in rows], "count": len(rows), "stub": False}
+
+
+@router.get("/quality-checks")
+def list_quality_checks(order_id: str | None = None, limit: int = 100,
+                        db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    query = db.query(QualityCheck).join(Team, QualityCheck.team_id == Team.id)
+    if order_id:
+        if not db.get(Order, order_id):
+            raise HTTPException(404, detail="Order not found")
+        query = query.filter(Team.order_id == order_id)
+    rows = query.order_by(QualityCheck.day.desc(), QualityCheck.id.desc()).limit(limit).all()
+    teams = {t.id: t for t in db.query(Team).filter(Team.id.in_([r.team_id for r in rows])).all()}
+    return {"checks": [{"id": r.id, "team_id": r.team_id,
+        "stage": teams[r.team_id].stage if r.team_id in teams else None,
+        "order_id": teams[r.team_id].order_id if r.team_id in teams else None,
+        "day": r.day, "sample_size": r.sample_size, "defects": r.defects,
+        "defect_tag": r.defect_tag, "cause_code": r.cause_code,
+        "photo_url": r.photo_url, "first_article": r.first_article,
+        "decided_by": r.decided_by} for r in rows], "count": len(rows), "stub": False}
+
+
+@router.get("/agent-traces")
+def agent_traces(order_id: str, limit: int = 50, db: Session = Depends(get_db),
+                 identity: dict = Depends(require_roles("leader"))):
+    if not 1 <= limit <= 200:
+        raise HTTPException(422, detail="limit must be between 1 and 200")
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    rows = db.query(AgentTrace).filter(AgentTrace.agent == "recovery_agent").order_by(
+        AgentTrace.id.desc()).limit(500).all()
+    rows = [r for r in rows if (r.inputs or {}).get("order_id") == order_id][:limit]
+    return {"traces": [{"id": r.id, "agent": r.agent, "inputs": r.inputs,
+        "tool_calls": r.tool_calls, "output": r.output,
+        "validator_result": r.validator_result} for r in rows],
+        "count": len(rows), "stub": False}
 
 
 @router.get("/orders/{order_id}/report")
-def report(order_id: str, format: str = "xlsx", identity: dict = Depends(require_identity)):
-    if format not in {"xlsx", "pdf"}: raise HTTPException(422, detail="format must be xlsx or pdf")
-    if identity.get("role") == "buyer" and identity.get("order_id") != order_id:
-        raise HTTPException(403, detail="Buyer link is limited to its order")
-    if identity.get("role") not in {"leader", "buyer"}:
-        raise HTTPException(403, detail="This role cannot access order reports")
-    return stub("report", order_id=order_id, format=format, download_url=None, ledger_verify_url="/api/ledger/verify")
+def report(order_id: str, format: str = "xlsx", db: Session = Depends(get_db),
+           identity: dict = Depends(require_roles("leader"))):
+    """Download a report from an already-recorded settlement; never create a wage run on GET."""
+    if format not in {"xlsx", "pdf"}:
+        raise HTTPException(422, detail="format must be xlsx or pdf")
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    wage_run = f"{order_id}-week-{max(1, (order.current_day + 6) // 7)}"
+    payouts = db.query(Payout).filter_by(wage_run=wage_run).all()
+    if not payouts:
+        raise HTTPException(409, detail="Draft a settlement before downloading its report")
+    wage_event = db.query(Event).filter_by(order_id=order_id, type="wage_run").order_by(Event.id.desc()).first()
+    event_data = wage_event.payload if wage_event else {}
+    stage_pools = event_data.get("stage_pools")
+    if not isinstance(stage_pools, dict):
+        raise HTTPException(409, detail="Settlement data is incomplete; draft the settlement again")
+
+    # Older wage-run events omitted unallocated pools. Reconstruct those exact
+    # residuals from approved production and attendance, using the same allocator.
+    unallocated = event_data.get("unallocated_stage_pools")
+    if not isinstance(unallocated, dict):
+        unallocated = {}
+    rules = db.get(Rule, order_id)
+    retention_pct = (rules.data if rules else {}).get("retention_pct", 5)
+    for stage in db.query(Stage).filter_by(order_id=order_id).all():
+        team = db.query(Team).filter_by(order_id=order_id, stage=stage.stage).first()
+        if not team:
+            continue
+        pool = int(stage_pools.get(stage.stage, 0))
+        hours_by_member: dict[str, int] = {}
+        for row in db.query(Attendance).filter_by(team_id=team.id, status="approved").all():
+            hours_by_member[row.member_id] = hours_by_member.get(row.member_id, 0) + row.hours
+        allocated = sum(item["gross"] for item in split_stage_pool(pool, hours_by_member, retention_pct).values())
+        if pool > allocated:
+            unallocated[stage.stage] = pool - allocated
+
+    try:
+        from exports.backend_report import (build_backend_pdf, build_backend_xlsx,
+                                            validate_backend_report)
+        costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+        member_ids = [row.member_id for row in payouts]
+        member_names = {m.id: m.name for m in db.query(Member).filter(Member.id.in_(member_ids)).all()}
+        ledger = verify_ledger(db=db, identity=identity)
+        call_data = calls(limit=200, db=db, identity=identity)
+        snapshot = {
+            "meta": {"order_id": order_id, "buyer": order.buyer, "item": order.item,
+                "qty": order.qty, "wage_run": wage_run, "data_source": "backend",
+                "is_sample": False,
+                "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "verify_url": os.getenv("SAKHI_PUBLIC_BASE_URL",
+                    "https://sakhi-sutra-api.onrender.com").rstrip("/") + "/api/ledger/verify"},
+            "supplied_by_leader": {"revenue_received": None, "materials_actual": None},
+            "planned_costing": {k: costing.get(k) for k in
+                ("materials_total", "wages_total", "overhead_total", "floor_total")},
+            "stage_pools": stage_pools, "unallocated_stage_pools": unallocated,
+            "surplus_total": event_data.get("surplus_total"),
+            "payouts": [{"payout_id": p.id, "member_id": p.member_id,
+                "member_name": member_names.get(p.member_id), "gross": p.gross,
+                "retention": p.retention, "liability": p.liability, "net": p.net,
+                "surplus_share": p.surplus_share, "status": p.status} for p in payouts],
+            "ledger": {k: ledger.get(k) for k in
+                ("ok", "first_broken_seq", "entries_checked", "last_valid_hash", "reason")},
+            "calls": {"available": True, "reason": "", "rows": [
+                {k: row.get(k) for k in ("id", "member_id", "ts", "language",
+                    "steps_taken", "transcript_ref", "outcome")}
+                for row in call_data["calls"]]},
+        }
+        validate_backend_report(snapshot)
+        fd, path = tempfile.mkstemp(prefix="sakhi-report-", suffix=f".{format}")
+        os.close(fd)
+        (build_backend_xlsx if format == "xlsx" else build_backend_pdf)(snapshot, path)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if "path" in locals() and os.path.exists(path):
+            os.unlink(path)
+        raise HTTPException(500, detail=f"Could not build a reconciled report: {exc}") from exc
+
+    media_type = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  if format == "xlsx" else "application/pdf")
+    return FileResponse(path, media_type=media_type,
+        filename=f"{order_id}_backend_report.{format}",
+        background=BackgroundTask(os.unlink, path))
 
 
 @router.get("/ledger/verify")

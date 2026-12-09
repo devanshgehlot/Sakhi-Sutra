@@ -1,11 +1,13 @@
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     api_key: str = Field(default="dev-sakhi-key-change-me", validation_alias="SAKHI_API_KEY")
-    database_url: str = "sqlite:///./sakhi_sutra.db"
-    cors_origins: str = "http://localhost:3000"
+    database_url: str = Field(default="sqlite:///./sakhi_sutra.db",
+                              validation_alias=AliasChoices("SAKHI_DATABASE_URL", "DATABASE_URL"))
+    cors_origins: str = Field(default="http://localhost:3000",
+                              validation_alias=AliasChoices("SAKHI_CORS_ORIGINS", "CORS_ORIGINS"))
     voice_session_minutes: int = 30
     lyzr_api_key: str | None = Field(default=None, validation_alias="LYZR_API_KEY")
     lyzr_agent_id: str | None = Field(default=None, validation_alias="LYZR_AGENT_ID")

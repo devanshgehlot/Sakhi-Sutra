@@ -1,0 +1,13 @@
+{
+  "_label": "HAND-TRANSCRIBED from Person 1's app/routers/voice.py (_render_message) as uploaded. NOT live output. Numbers are placeholders. Re-check with: python integration/live_smoke_test.py",
+  "sentences": {
+    "todays_target": "Today your stitching team's target is 25 pieces. This includes 0 pieces carried over from yesterday.",
+    "team_progress": "Your stitching team has finished 84 of 200 pieces.",
+    "my_hours": "Your approved hours are 4.5 hours. 0 hours are waiting for your leader to confirm.",
+    "my_earnings": "Your share so far is 3800 rupees. 3800 rupees are waiting for group approval.",
+    "payout_status": "Your last payout of 3800 rupees is paused dispute.",
+    "dispute_ack": "Thank you. I have noted your problem and your leader will contact you.",
+    "callback_ack": "I will ask your leader to call you back.",
+    "errors": "Sorry, I could not find that. Your leader will call you."
+  }
+}

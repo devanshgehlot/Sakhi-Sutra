@@ -11,3 +11,5 @@ services:
         value: sqlite:///./sakhi_sutra.db
       - key: CORS_ORIGINS
         value: https://your-dashboard.example
+      - key: SAKHI_PUBLIC_BASE_URL
+        value: https://sakhi-sutra-api.onrender.com

@@ -1,0 +1,922 @@
+/* Sakhi Sutra leader dashboard (Person 3 scope).
+ * Plain JavaScript, no build step, no external scripts.
+ * Session values live in memory only; a page reload asks you to sign in again.
+ */
+"use strict";
+
+const S = {
+  base: "http://127.0.0.1:8000",
+  apiKey: "",
+  session: "",          // leader session token (X-Sakhi-Session)
+  voiceSession: "",     // member session token from the vote booth (X-Voice-Session)
+  voiceConsentToken: "", // short-lived consent token used at member verification
+  voiceMember: "",
+  orderId: "order-school-shirts",
+  view: "connect",
+  order: null,
+  evaluation: null,
+  cashflowTerms: "A",
+  proposal: null,
+  settlement: null,
+  votes: { price_override: null, rules: null, payout_approval: null },
+  rules: null,
+  boothMessage: "",
+  voicePreview: null,
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const main = $("#main");
+
+/* ---------- helpers ---------- */
+
+function esc(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function rs(amount) {
+  if (amount === null || amount === undefined) return "n/a";
+  const n = Math.round(Number(amount));
+  return (n < 0 ? "-Rs " : "Rs ") + Math.abs(n).toLocaleString("en-IN");
+}
+
+function hours(hundredths) {
+  return (Number(hundredths) / 100).toFixed(2) + " h";
+}
+
+function toast(message, isError = false) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = "toast" + (isError ? " error" : "");
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 4000);
+}
+
+function pretty(value) {
+  if (value === null || value === undefined || value === "") return "none";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+async function api(method, path, body, options = {}) {
+  const headers = { "X-API-Key": S.apiKey };
+  if (options.voice) {
+    if (S.voiceSession) headers["X-Voice-Session"] = S.voiceSession;
+  } else if (S.session) {
+    headers["X-Sakhi-Session"] = S.session;
+  }
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(S.base.replace(/\/$/, "") + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+  if (!res.ok) {
+    let detail = res.statusText || "Request failed";
+    if (data && data.detail) {
+      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    }
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function run(label, fn) {
+  try {
+    const result = await fn();
+    return result;
+  } catch (err) {
+    if (err.status === 401 && S.view !== "connect") {
+      S.session = "";
+      toast("Your leader session ended. Sign in again.", true);
+      go("connect");
+    } else {
+      toast(`${label}: ${err.message}`, true);
+    }
+    return undefined;
+  }
+}
+
+/* ---------- shell ---------- */
+
+function setNav() {
+  document.querySelectorAll("[data-nav]").forEach((btn) => {
+    if (btn.dataset.nav === S.view) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+}
+
+async function refreshSummary() {
+  const el = $("#order-summary");
+  if (!S.session) { el.textContent = "Not signed in"; return; }
+  const order = await run("Order", () => api("GET", `/api/orders/${S.orderId}`));
+  if (!order) return;
+  S.order = order;
+  el.textContent = `${order.buyer} · ${order.item} · ${order.qty} pcs · day ${order.current_day} of ${order.deadline_day} · ${order.status}`;
+}
+
+async function go(view) {
+  if (view !== S.view) S.boothMessage = "";
+  S.view = view;
+  setNav();
+  if (!S.session && view !== "connect") {
+    main.innerHTML = connectView();
+    toast("Sign in as leader first.", true);
+    return;
+  }
+  const renderer = VIEWS[view];
+  main.innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    main.innerHTML = await renderer();
+  } catch (err) {
+    main.innerHTML = `<div class="banner danger">${esc(err.message)}</div>`;
+  }
+  refreshSummary();
+}
+
+/* ---------- connect ---------- */
+
+function connectView() {
+  return `
+  <h1>Connect</h1>
+  <p class="lead">Sign in as the leader. The service key stays in this browser tab's memory only.</p>
+  <div class="card">
+    <div class="row">
+      <label>API base URL<input id="base" value="${esc(S.base)}" autocomplete="off"></label>
+      <label>Service API key<input id="apikey" type="password" value="${esc(S.apiKey)}" autocomplete="off"></label>
+    </div>
+    <div class="row">
+      <button class="primary" data-action="signin" type="button">Sign in as leader</button>
+      <span class="muted small">${S.session ? "Signed in as leader." : "Not signed in."}</span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Demo</h2>
+    <p class="muted">Resets the demo order to day 0, clearing all prototype state including the ledger.</p>
+    <button class="danger" data-action="reset" type="button">Reset demo data</button>
+  </div>`;
+}
+
+/* ---------- quote ---------- */
+
+async function quoteView() {
+  const order = await api("GET", `/api/orders/${S.orderId}`);
+  S.order = order;
+  const c = order.costing;
+  const offerValue = order.offer ?? c.floor_price;
+  const ev = S.evaluation;
+
+  let evalHtml = "";
+  if (ev) {
+    if (ev.requires_override) {
+      evalHtml += `<div class="banner danger"><strong>Loss warning.</strong>
+        This offer is below the floor price. You lose ${rs(ev.loss.unit)} per piece and ${rs(ev.loss.total)} on the order.
+        Accepting needs a passed price-override vote for this order.</div>`;
+    } else {
+      evalHtml += `<div class="banner info">Offer is at or above floor. Profit ${rs(ev.profit_unit)} per piece, ${rs(ev.total)} on the order.</div>`;
+    }
+  }
+
+  return `
+  <h1>Quote</h1>
+  <p class="lead">Costing, offer check, and the price-override vote for below-floor offers.</p>
+  <div class="tiles">
+    <div class="tile"><div class="label">Floor price</div><div class="value">${rs(c.floor_price)}</div></div>
+    <div class="tile"><div class="label">Target price</div><div class="value">${rs(c.target_price)}</div></div>
+    <div class="tile"><div class="label">Quote</div><div class="value">${rs(order.quote)}</div></div>
+    <div class="tile"><div class="label">Buyer offer</div><div class="value">${rs(order.offer)}</div></div>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <h2>Costing</h2>
+      <table>
+        <tr><td>Materials</td><td class="num">${rs(c.materials_total)}</td></tr>
+        <tr><td>Wages</td><td class="num">${rs(c.wages_total)}</td></tr>
+        <tr><td>Overhead</td><td class="num">${rs(c.overhead_total)}</td></tr>
+        <tr><td>Materials per piece</td><td class="num">${rs(order.materials_unit)}</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Evaluate an offer</h2>
+      <div class="row">
+        <label>Buyer offer (rupees)<input id="offer" type="number" min="0" step="1" value="${esc(offerValue)}"></label>
+        <label>Materials per piece<input id="materials" type="number" min="0" step="1" value="${esc(order.materials_unit)}"></label>
+      </div>
+      <button class="primary" data-action="evaluate-offer" type="button">Evaluate</button>
+      ${evalHtml}
+      ${ev && ev.requires_override ? overrideVoteHtml() : ""}
+      <div class="row" style="margin-top:12px">
+        <button class="primary" data-action="accept-offer" type="button" ${ev ? "" : "disabled"}>Accept offer</button>
+      </div>
+    </div>
+  </div>
+  ${boothHtml("price_override")}`;
+}
+
+function overrideVoteHtml() {
+  const vote = S.votes.price_override;
+  return `
+  <div class="card" style="margin-top:12px">
+    <h3>Price-override vote</h3>
+    ${vote ? `<p class="small">Vote <span class="mono">${esc(vote.id)}</span> · ${vote.passed ? '<span class="badge ok">Passed</span>' : '<span class="badge">Open</span>'}</p>`
+           : `<label>Reason (required)<input id="override-reason" placeholder="Why accept a below-floor price?"></label>
+              <button data-action="create-vote" data-type="price_override" type="button">Open vote</button>`}
+    ${vote ? `<button class="small-btn" data-action="refresh-vote" data-type="price_override" type="button">Refresh vote</button>` : ""}
+  </div>`;
+}
+
+/* ---------- vote booth (member PIN sessions cast the votes) ---------- */
+
+function boothHtml(type) {
+  const vote = S.votes[type];
+  if (!vote) return "";
+  if (vote.passed) {
+    return `<div class="card"><h2>Vote booth</h2><p class="small"><span class="badge ok">Passed</span> Vote <span class="mono">${esc(vote.id)}</span> is closed.</p></div>`;
+  }
+  return `
+  <div class="card">
+    <h2>Vote booth</h2>
+    <p class="muted small">Each voter casts with their own PIN. The leader cannot cast for members.</p>
+    <p class="small">Open vote <span class="mono">${esc(vote.id)}</span> · ${vote.passed ? '<span class="badge ok">Passed</span>' : '<span class="badge">Open</span>'}</p>
+    <p class="small">This helper records your vote and member actions for the work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
+    <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label>
+    <div class="row">
+      <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
+      <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="4 digits"></label>
+      <button data-action="booth-verify" type="button">Verify member</button>
+      <button class="small-btn" data-action="booth-decline" type="button">Decline and cancel</button>
+    </div>
+    ${S.voiceSession ? `<p class="small">Verified member ${esc(S.voiceMember)}.</p>
+      <div class="row">
+        <button class="primary" data-action="booth-cast" data-vote="${esc(vote.id)}" data-choice="true" type="button">Vote yes</button>
+        <button class="danger" data-action="booth-cast" data-vote="${esc(vote.id)}" data-choice="false" type="button">Vote no</button>
+        <button class="small-btn" data-action="refresh-vote" data-type="${esc(type)}" type="button">Refresh tally</button>
+      </div>` : ""}
+    <h3>Leader vote</h3>
+    <p class="muted small">Quorum needs the leader's own vote. It is cast with your leader session.</p>
+    <div class="row">
+      <button class="primary" data-action="leader-cast" data-vote="${esc(vote.id)}" data-type="${esc(type)}" data-choice="true" type="button">Leader votes yes</button>
+      <button class="danger" data-action="leader-cast" data-vote="${esc(vote.id)}" data-type="${esc(type)}" data-choice="false" type="button">Leader votes no</button>
+    </div>
+    ${S.boothMessage ? `<p class="small">${esc(S.boothMessage)}</p>` : ""}
+  </div>`;
+}
+
+/* ---------- cash flow ---------- */
+
+function cashflowSvg(series) {
+  const W = 640, H = 260, P = 36;
+  const days = series.map((d) => d.day);
+  const bal = series.map((d) => d.balance);
+  const minD = Math.min(...days), maxD = Math.max(...days);
+  const minB = Math.min(0, ...bal), maxB = Math.max(0, ...bal);
+  const x = (d) => P + ((d - minD) / ((maxD - minD) || 1)) * (W - 2 * P);
+  const y = (b) => H - P - ((b - minB) / ((maxB - minB) || 1)) * (H - 2 * P);
+  const pts = series.map((d) => `${x(d.day).toFixed(1)},${y(d.balance).toFixed(1)}`).join(" ");
+  const dots = series.map((d) =>
+    `<circle cx="${x(d.day).toFixed(1)}" cy="${y(d.balance).toFixed(1)}" r="3.5" class="dot${d.balance < 0 ? " neg" : ""}">
+       <title>Day ${d.day}: ${rs(d.balance)}</title></circle>`).join("");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cash balance by day">
+    <line class="zero" x1="${P}" x2="${W - P}" y1="${y(0)}" y2="${y(0)}"></line>
+    <polyline class="line" points="${pts}"></polyline>
+    ${dots}
+    <text class="axis" x="${P}" y="${H - 8}">Day ${minD}</text>
+    <text class="axis" x="${W - P}" y="${H - 8}" text-anchor="end">Day ${maxD}</text>
+  </svg>`;
+}
+
+async function cashflowView() {
+  const plan = await api("GET", `/api/orders/${S.orderId}/cashflow?terms=${encodeURIComponent(S.cashflowTerms)}`);
+  const gapBanner = plan.material_funding_gap > 0
+    ? `<div class="banner warn">Materials funding gap: ${rs(plan.material_funding_gap)} before the first buyer payment clears.</div>`
+    : `<div class="banner info">Materials are fully funded under these terms.</div>`;
+  return `
+  <h1>Cash flow</h1>
+  <p class="lead">Running balance under the selected payment terms. Negative days show where the workshop runs short.</p>
+  <div class="row">
+    <label>Payment terms
+      <select id="terms">
+        <option value="A" ${S.cashflowTerms === "A" ? "selected" : ""}>Terms A</option>
+        <option value="B" ${S.cashflowTerms === "B" ? "selected" : ""}>Terms B</option>
+      </select>
+    </label>
+    <button data-action="set-terms" type="button">Show terms</button>
+  </div>
+  <div class="tiles">
+    <div class="tile"><div class="label">Revenue</div><div class="value">${rs(plan.revenue_total)}</div></div>
+    <div class="tile"><div class="label">Materials</div><div class="value">${rs(plan.materials_total)}</div></div>
+    <div class="tile"><div class="label">Materials gap</div><div class="value">${rs(plan.material_funding_gap)}</div></div>
+    <div class="tile"><div class="label">Peak gap (full order)</div><div class="value">${rs(plan.full_order_peak_gap)}</div></div>
+  </div>
+  ${gapBanner}
+  <div class="card">${cashflowSvg(plan.balance_series)}</div>
+  <div class="card">
+    <h2>Schedule</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Day</th><th class="num">Inflow</th><th class="num">Outflow</th><th class="num">Balance</th></tr></thead>
+      <tbody>${plan.balance_series.map((d) => `
+        <tr><td>${d.day}</td><td class="num">${rs(d.inflows)}</td><td class="num">${rs(d.outflows)}</td><td class="num">${rs(d.balance)}</td></tr>`).join("")}
+      </tbody>
+    </table></div>
+  </div>`;
+}
+
+/* ---------- rules ---------- */
+
+const PRESET_NOTES = {
+  balanced: "Standard retention and rework tolerance.",
+  protective: "Higher retention for workshop safety; slower payouts.",
+  strict: "Tightest rework limits; most quality checks.",
+};
+
+async function rulesView() {
+  const vote = S.votes.rules;
+  const current = S.rules;
+  return `
+  <h1>Rules vote</h1>
+  <p class="lead">The group chooses a rules preset by vote. Rules lock before settlement, and the order cannot change them afterwards.</p>
+  <div class="grid">
+    ${Object.entries(PRESET_NOTES).map(([name, note]) => `
+      <div class="card">
+        <h2>${esc(name[0].toUpperCase() + name.slice(1))}</h2>
+        <p class="muted small">${esc(note)}</p>
+        <button data-action="propose-rules" data-preset="${esc(name)}" type="button">Propose ${esc(name)}</button>
+      </div>`).join("")}
+  </div>
+  ${vote ? `<div class="card">
+    <h2>Current proposal</h2>
+    <p class="small">Vote <span class="mono">${esc(vote.id)}</span> · preset <strong>${esc(vote.options.rework_preset)}</strong> · ${vote.passed ? '<span class="badge ok">Passed</span>' : '<span class="badge">Open</span>'}</p>
+    <div class="row">
+      <button class="small-btn" data-action="refresh-vote" data-type="rules" type="button">Refresh tally</button>
+      <button class="primary" data-action="apply-rules" type="button" ${vote.passed ? "" : "disabled"}>Apply and lock rules</button>
+    </div>
+    ${vote.passed ? "" : `<p class="muted small">Apply unlocks once the rules vote passes.</p>`}
+  </div>` : ""}
+  ${current ? `<div class="card"><h2>Locked rules</h2><pre class="mono">${esc(JSON.stringify(current, null, 2))}</pre></div>` : ""}
+  ${boothHtml("rules")}`;
+}
+
+/* ---------- allocation ---------- */
+
+function allocationView() {
+  const p = S.proposal;
+  if (!p) {
+    return `
+    <h1>Allocation</h1>
+    <p class="lead">Propose stage teams, review the scores behind each place, then approve or override.</p>
+    <div class="card"><button class="primary" data-action="form-teams" type="button">Propose teams</button></div>`;
+  }
+  const teamCards = p.teams.map((t) => {
+    const scores = (t.score_components || []).map((s) => `
+      <tr><td class="mono">${esc(s.member_id)}</td>
+          <td class="num">${esc(s.score ?? "n/a")}</td>
+          <td class="small">${esc(pretty(s.components ?? s))}</td></tr>`).join("");
+    return `
+    <div class="card">
+      <h2>${esc(t.stage)} <span class="muted small mono">${esc(t.team_id || "")}</span></h2>
+      <p class="small">Stage value ${rs(t.stage_value)}</p>
+      <h3>Members</h3>
+      <div class="chips">${(t.members || []).map((m) => `<span class="chip">Member ${esc(m)}</span>`).join("") || '<span class="muted small">none</span>'}</div>
+      <h3>Bench (helpers)</h3>
+      <div class="chips">${(t.bench || []).map((m) => `<span class="chip">Member ${esc(m)}</span>`).join("") || '<span class="muted small">none</span>'}</div>
+      <h3>Why these people</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Member</th><th class="num">Score (0–1)</th><th>Components</th></tr></thead>
+        <tbody>${scores || '<tr><td colspan="3" class="muted">No candidate scores.</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+  }).join("");
+
+  return `
+  <h1>Allocation</h1>
+  <p class="lead">Proposal <span class="mono">${esc(p.proposal_id)}</span> · historical entitlement shares are not recorded yet, so fairness debt is neutral.</p>
+  <div class="grid">${teamCards}</div>
+  <div class="card">
+    <h2>Decide</h2>
+    <div class="row">
+      <button class="primary" data-action="approve-teams" type="button">Approve proposed teams</button>
+    </div>
+    <h3>Override</h3>
+    <p class="muted small">Edit the teams JSON below and give a reason. Overrides are recorded in the ledger.</p>
+    <label>Teams JSON<textarea id="teams-json">${esc(JSON.stringify(p.teams.map((t) => ({ stage: t.stage, team_id: t.team_id, members: t.members, bench: t.bench })), null, 2))}</textarea></label>
+    <label>Reason (required)<input id="teams-reason" placeholder="Why override the proposal?"></label>
+    <button data-action="approve-teams-override" type="button">Approve with override</button>
+  </div>`;
+}
+
+/* ---------- today queue ---------- */
+
+async function todayView() {
+  const queue = await api("GET", `/api/orders/${S.orderId}/today?limit=5`);
+  const items = queue.items.map((item) => {
+    const evidence = Object.entries(item.evidence || {})
+      .map(([k, v]) => `${esc(k)}: ${esc(pretty(v))}`).join(" · ");
+    const actions = (item.actions || []).map((a) => `
+      <button class="small-btn ${a.id === "approve" ? "primary" : ""}" data-action="act"
+        data-method="${esc(a.method)}" data-path="${esc(a.path)}"
+        data-body="${esc(JSON.stringify(a.body ?? null))}" type="button">${esc(a.label)}</button>`).join("");
+    return `
+    <div class="queue-item">
+      <span class="badge ${esc(item.priority)}">${esc(item.priority)}</span>
+      <span class="badge">${esc(item.kind.replace(/_/g, " "))}</span>
+      <div class="title">${esc(item.title)}</div>
+      <div class="muted small">${esc(item.summary)}</div>
+      <div class="evidence">${evidence}</div>
+      <div class="actions-row">${actions || '<span class="muted small">Review only. No leader action yet.</span>'}</div>
+    </div>`;
+  }).join("");
+  return `
+  <h1>Today</h1>
+  <p class="lead">Day ${queue.current_day}. Highest-priority items first, capped at five. ${queue.has_more ? `${queue.total_count - queue.items.length} more after these.` : ""}</p>
+  <div class="card">${items || '<p class="muted">Nothing needs a decision right now.</p>'}</div>`;
+}
+
+async function qualityView() {
+  const [result, risk] = await Promise.all([
+    api("GET", `/api/quality-checks?order_id=${encodeURIComponent(S.orderId)}&limit=100`),
+    api("GET", `/api/orders/${S.orderId}/risk`),
+  ]);
+  const teams = risk.teams || [];
+  return `<h1>Quality checks</h1>
+    <p class="lead">Record leader-reviewed samples and inspect the recorded history. Photo review is not automated.</p>
+    <div class="card"><h2>Record sample</h2><div class="row">
+      <label>Team<select id="quality-team">${teams.map(t => `<option value="${esc(t.team_id)}">${esc(t.stage)} (${esc(t.team_id)})</option>`).join("")}</select></label>
+      <label>Day<input id="quality-day" type="number" min="1" value="${Math.max(1, S.order?.current_day || 1)}"></label>
+      <label>Sample size<input id="quality-sample" type="number" min="0" value="10"></label>
+      <label>Defects<input id="quality-defects" type="number" min="0" value="0"></label>
+      <label>Defect tag<input id="quality-tag" placeholder="optional"></label>
+      <label>Cause code<input id="quality-cause" placeholder="optional"></label>
+      <label>Photo URL<input id="quality-photo" type="url" placeholder="optional evidence URL"></label>
+    </div><button class="primary" data-action="record-quality" type="button">Save leader-reviewed sample</button></div>
+    <div class="card"><h2>Recorded checks (${result.count})</h2>${genericTable(result.checks)}</div>`;
+}
+
+async function recoveryView() {
+  const result = await api("GET", `/api/agent-traces?order_id=${encodeURIComponent(S.orderId)}&limit=50`);
+  return `<h1>Recovery agent traces</h1><p class="lead">Saved agent inputs, tool calls, output and validator results for this order.</p>
+    ${result.traces.length ? result.traces.map(t => `<article class="card"><h2>${esc(t.agent)} <span class="muted small">${esc(t.id)}</span></h2>
+      <h3>Validator</h3><pre class="mono">${esc(pretty(t.validator_result))}</pre>
+      <h3>Inputs</h3><pre class="mono">${esc(JSON.stringify(t.inputs, null, 2))}</pre>
+      <h3>Tool calls</h3><pre class="mono">${esc(JSON.stringify(t.tool_calls, null, 2))}</pre>
+      <h3>Output</h3><pre class="mono">${esc(JSON.stringify(t.output, null, 2))}</pre></article>`).join("") : '<div class="card muted">No recovery-agent traces have been saved for this order.</div>'}`;
+}
+
+async function callsView() {
+  const result = await api("GET", "/api/calls?limit=100");
+  const rows = result.calls.map(c => ({
+    time: c.ts, member: c.member_name ? `${c.member_name} (${c.member_id})` : (c.member_id || "unknown"),
+    language: c.language, events: (c.steps_taken || []).join(", "),
+    transcript: c.transcript_ref || "not captured", outcome: c.outcome,
+  }));
+  return `<h1>Call log</h1><p class="lead">${result.count} persisted voice events. Entries represent individual events; this backend does not store audio or transcripts yet.</p>
+    <div class="card">${genericTable(rows)}</div>`;
+}
+
+function voiceView() {
+  return `<h1>Voice message preview</h1><p class="lead">Authenticate as the member first. The preview uses the backend's current prepared sentence.</p>
+    <div class="card"><h2>Member verification</h2>
+      <p class="small">This helper records details you choose to share, such as hours or team counts, for your work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
+      <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label><div class="row">
+      <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
+      <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="member PIN"></label>
+      <button data-action="booth-verify" type="button">Verify member</button>
+      <button class="small-btn" data-action="booth-decline" type="button">Decline and cancel</button>
+    </div>${S.voiceSession ? `<p class="small">Verified member ${esc(S.voiceMember)}. Session is held in memory for this page.</p>
+      <div class="row"><label>Topic<select id="voice-topic">${["todays_target","team_progress","my_hours","my_earnings","payout_status","dispute_ack","callback_ack"].map(x=>`<option value="${x}">${x.replace(/_/g," ")}</option>`).join("")}</select></label>
+      <label>Language<select id="voice-language"><option value="en">English</option></select></label>
+      <button class="primary" data-action="voice-preview" type="button">Fetch prepared message</button></div>` : ""}
+      ${S.voicePreview ? `<div class="banner info" role="status">${esc(S.voicePreview)}</div>` : ""}</div>`;
+}
+
+/* ---------- order health ---------- */
+
+function genericTable(rows) {
+  if (!rows || !rows.length) return `<p class="muted">No rows yet.</p>`;
+  const keys = Object.keys(rows[0]);
+  return `<div class="table-wrap"><table>
+    <thead><tr>${keys.map((k) => `<th>${esc(k.replace(/_/g, " "))}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${keys.map((k) => `<td>${esc(pretty(r[k]))}</td>`).join("")}</tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+async function healthView() {
+  const [targets, risk, rel] = await Promise.all([
+    api("GET", `/api/orders/${S.orderId}/targets`),
+    api("GET", `/api/orders/${S.orderId}/risk`),
+    api("GET", "/api/reliability"),
+  ]);
+  const pct = (block) => (block.measured && block.percent !== null ? `${block.percent}%` : "not measured");
+  return `
+  <h1>Order health</h1>
+  <p class="lead">Daily targets, team risk, and delivery record.</p>
+  <div class="tiles">
+    <div class="tile"><div class="label">On-time delivery</div><div class="value">${esc(pct(rel.on_time_delivery))}</div></div>
+    <div class="tile"><div class="label">Rejection rate</div><div class="value">${esc(pct(rel.rejection_rate))}</div></div>
+    <div class="tile"><div class="label">Disputes per order</div><div class="value">${esc(rel.disputes_per_order.rate ?? "not measured")}</div></div>
+  </div>
+  <div class="card">
+    <h2>Daily targets</h2>
+    ${genericTable(targets.targets)}
+  </div>
+  <div class="card">
+    <h2>Team risk ${risk.stub ? '<span class="badge preview">preview</span>' : ""}</h2>
+    ${risk.stub ? `<p class="muted small">Scripted preview until the risk engine is connected.</p>` : ""}
+    ${genericTable(risk.teams)}
+  </div>
+  <div class="card">
+    <h2>Record delivery</h2>
+    <p class="muted small">Recorded once per order. Unmeasured figures stay blank rather than guessed.</p>
+    <div class="row">
+      <button data-action="record-delivery" data-on-time="true" type="button">Delivered on time</button>
+      <button class="danger" data-action="record-delivery" data-on-time="false" type="button">Delivered late</button>
+    </div>
+  </div>`;
+}
+
+/* ---------- fairness ledger ---------- */
+
+async function fairnessView() {
+  const verify = await api("GET", "/api/ledger/verify");
+  const rotation = "Fairness debt stays neutral until historical entitlement records exist.";
+  const payouts = S.settlement ? S.settlement.payouts : [];
+  const byMember = {};
+  payouts.forEach((p) => {
+    byMember[p.member_id] = byMember[p.member_id] || { gross: 0, net: 0 };
+    byMember[p.member_id].gross += p.gross;
+    byMember[p.member_id].net += p.net;
+  });
+  const rows = Object.entries(byMember).map(([id, v]) => ({ member: id, gross: rs(v.gross), net: rs(v.net) }));
+  return `
+  <h1>Fairness ledger</h1>
+  <p class="lead">Who received what, and whether the record is intact.</p>
+  <div class="banner info">Historical entitlement shares are not recorded yet, so fairness debt is neutral. Shown below is value received in the current settlement draft only.</div>
+  <div class="card">
+    <h2>Ledger integrity</h2>
+    <p class="small">${verify.ok
+      ? '<span class="badge ok">Verified</span> ' + esc(verify.entries_checked) + " entries checked."
+      : '<span class="badge urgent">Broken</span> First broken sequence ' + esc(verify.first_broken_seq) + ": " + esc(verify.reason)}</p>
+    <button class="danger" data-action="ledger-tamper" type="button">Run demo tamper check</button>
+    <p class="muted small">This deliberately alters ledger entry 1. Use only in demo data, then reset the demo to restore it.</p>
+  </div>
+  <div class="card">
+    <h2>Value received this draft</h2>
+    ${rows.length ? genericTable(rows) : `<p class="muted">Draft a settlement to see per-member value.</p>`}
+  </div>
+  ${rotation ? `<p class="muted small">${esc(rotation)}</p>` : ""}`;
+}
+
+/* ---------- settlement ---------- */
+
+async function settlementView() {
+  const s = S.settlement;
+  const vote = S.votes.payout_approval;
+  const pools = s ? Object.entries(s.stage_pools || {}) : [];
+  return `
+  <h1>Settlement</h1>
+  <p class="lead">Draft the group payout, then approve it by vote. Disputed lines pause while the rest proceed.</p>
+  <div class="card">
+    <div class="row">
+      <button class="primary" data-action="draft-settlement" type="button">Draft settlement</button>
+      <button data-action="open-payout-vote" type="button" ${s ? "" : "disabled"}>Open payout vote</button>
+    </div>
+    ${s ? `<p class="small">Wage run <span class="mono">${esc(s.wage_run)}</span> · status ${esc(s.status)}</p>` : ""}
+  </div>
+  ${s ? `
+  <div class="grid">
+    <div class="card">
+      <h2>Stage pools</h2>
+      ${pools.length ? `<table><tbody>${pools.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${rs(v)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No pools.</p>'}
+      ${s.unallocated_stage_pools && s.unallocated_stage_pools.length ? `<div class="banner warn">Unallocated pools: ${esc(s.unallocated_stage_pools.join(", "))}. No approved hours yet.</div>` : ""}
+    </div>
+    <div class="card">
+      <h2>Approval</h2>
+      <p class="small">${vote ? (vote.passed ? '<span class="badge ok">Payout approved by vote</span>' : "Vote open.") : "No payout vote yet."}</p>
+      <button class="primary" data-action="approve-settlement" type="button" ${vote && vote.passed ? "" : "disabled"}>Approve settlement</button>
+    </div>
+  </div>
+  <div class="card"><h2>Payout lines</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Member</th><th class="num">Gross</th><th class="num">Retention</th><th class="num">Liability</th><th class="num">Net</th><th class="num">Surplus</th><th>Status</th></tr></thead>
+      <tbody>${s.payouts.map((p) => `<tr>
+        <td>${esc(p.member_id)}</td><td class="num">${rs(p.gross)}</td><td class="num">${rs(p.retention)}</td>
+        <td class="num">${rs(p.liability)}</td><td class="num">${rs(p.net)}</td><td class="num">${rs(p.surplus_share)}</td>
+        <td>${esc(p.status)}</td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>` : ""}
+  ${boothHtml("payout_approval")}`;
+}
+
+/* ---------- views registry ---------- */
+
+const VIEWS = {
+  connect: async () => connectView(),
+  quote: quoteView,
+  cashflow: cashflowView,
+  rules: rulesView,
+  allocation: async () => allocationView(),
+  today: todayView,
+  quality: qualityView,
+  recovery: recoveryView,
+  calls: callsView,
+  voice: voiceView,
+  health: healthView,
+  fairness: fairnessView,
+  settlement: settlementView,
+};
+
+/* ---------- actions ---------- */
+
+async function createVote(type, reason, options = {}) {
+  const body = { data: { order_id: S.orderId, type, options, reason: reason || undefined } };
+  const vote = await run("Open vote", () => api("POST", "/api/votes", body));
+  if (vote) {
+    S.votes[type] = vote;
+    toast(`Vote opened: ${type.replace(/_/g, " ")}`);
+  }
+  return vote;
+}
+
+async function refreshVote(type) {
+  const current = S.votes[type];
+  if (!current) return;
+  const vote = await run("Refresh vote", () => api("GET", `/api/votes/${current.id}`));
+  if (vote) S.votes[type] = { ...current, ...vote };
+}
+
+const handlers = {
+  async signin() {
+    S.base = $("#base").value.trim() || S.base;
+    S.apiKey = $("#apikey").value;
+    const res = await run("Sign in", () => api("POST", "/api/auth/leader"));
+    if (res) {
+      S.session = res.session_token;
+      toast("Signed in as leader.");
+      go("quote");
+    }
+  },
+
+  async reset() {
+    if (!confirm("Reset all demo data? This clears the ledger too.")) return;
+    const res = await run("Reset", () => api("POST", "/api/admin/reset"));
+    if (res) {
+      S.evaluation = null; S.proposal = null; S.settlement = null; S.rules = null; S.voiceSession = "";
+      S.votes = { price_override: null, rules: null, payout_approval: null };
+      toast("Demo reset to day 0.");
+      go("connect");
+    }
+  },
+
+  async "evaluate-offer"() {
+    const offer = Number($("#offer").value);
+    const materials = Number($("#materials").value);
+    const res = await run("Evaluate", () => api("POST", `/api/orders/${S.orderId}/offer`,
+      { data: { offer, materials_unit: materials } }));
+    if (res) { S.evaluation = res; go("quote"); }
+  },
+
+  async "accept-offer"() {
+    const ev = S.evaluation;
+    if (!ev) return;
+    const data = {};
+    if (ev.requires_override) {
+      const vote = S.votes.price_override;
+      if (!vote || !vote.passed) {
+        toast("A passed price-override vote is required for a below-floor offer.", true);
+        return;
+      }
+      data.vote_id = vote.id;
+    }
+    const res = await run("Accept offer", () => api("POST", `/api/orders/${S.orderId}/offer/accept`, { data }));
+    if (res) { toast("Offer accepted."); S.evaluation = null; go("quote"); }
+  },
+
+  async "create-vote"(el) {
+    const reason = ($("#override-reason") || {}).value || "";
+    if (!reason.trim()) { toast("Give a reason for the override.", true); return; }
+    await createVote(el.dataset.type, reason.trim());
+    go(S.view);
+  },
+
+  async "refresh-vote"(el) {
+    await refreshVote(el.dataset.type);
+    go(S.view);
+  },
+
+  async "booth-verify"() {
+    const member = $("#booth-member").value.trim();
+    const pin = $("#booth-pin").value.trim();
+    if (!$("#booth-consent")?.checked) { toast("Please confirm consent before entering member details.", true); return; }
+    const consent = await run("Record consent", () => api("POST", "/voice/consent", { accepted: true, language: "en" }));
+    if (!consent) return;
+    S.voiceConsentToken = consent.consent_token;
+    const res = await run("Verify", () => api("POST", "/voice/verify", { member_id: member, pin, consent_token: S.voiceConsentToken }, { voice: true }));
+    if (res) {
+      S.voiceSession = res.session_token;
+      S.voiceConsentToken = "";
+      S.voiceMember = member;
+      S.boothMessage = "";
+      toast(`Member ${member} verified.`);
+      go(S.view);
+    }
+  },
+
+  async "booth-decline"() {
+    const result = await run("Record declined consent", () => api("POST", "/voice/consent", { accepted: false, language: "en" }));
+    if (result) {
+      S.voiceConsentToken = "";
+      S.voiceSession = "";
+      S.boothMessage = "Consent declined. No member record was accessed.";
+      toast(S.boothMessage);
+      go(S.view);
+    }
+  },
+
+  async "voice-preview"() {
+    const topic = $("#voice-topic").value;
+    const language = $("#voice-language").value;
+    const res = await run("Voice message", () => api("GET", `/voice/message?member_id=${encodeURIComponent(S.voiceMember)}&topic=${encodeURIComponent(topic)}&language=${encodeURIComponent(language)}`, undefined, { voice: true }));
+    if (res) { S.voicePreview = res.text; go("voice"); }
+  },
+
+  async "record-quality"() {
+    const sample = Number($("#quality-sample").value);
+    const defects = Number($("#quality-defects").value);
+    if (!Number.isInteger(sample) || !Number.isInteger(defects) || sample < 0 || defects < 0 || defects > sample) {
+      toast("Enter whole-number counts with defects no greater than sample size.", true); return;
+    }
+    const body = { data: {
+      team_id: $("#quality-team").value, day: Number($("#quality-day").value),
+      sample_size: sample, defects,
+      defect_tag: $("#quality-tag").value.trim() || null,
+      cause_code: $("#quality-cause").value.trim() || null,
+      photo_url: $("#quality-photo").value.trim() || null,
+    }};
+    const res = await run("Quality check", () => api("POST", "/api/quality-checks", body));
+    if (res) { toast("Leader-reviewed sample recorded."); go("quality"); }
+  },
+
+  async "ledger-tamper"() {
+    if (!confirm("This demo action intentionally corrupts ledger entry 1. Continue only on demo data?")) return;
+    const res = await run("Demo tamper", () => api("POST", "/api/admin/tamper", { data: { seq: 1 } }));
+    if (res) { toast("Demo tamper applied; refresh to see the failed integrity check."); go("fairness"); }
+  },
+
+  async "booth-cast"(el) {
+    const choice = el.dataset.choice === "true";
+    const res = await run("Cast vote", () => api("POST", `/api/votes/${el.dataset.vote}/cast`,
+      { data: { choice } }, { voice: true }));
+    if (res) {
+      S.boothMessage = res.passed ? "Vote passed." : `Recorded. Quorum ${res.quorum_met ? "met" : "not yet met"}.`;
+      S.voiceSession = "";
+      const type = Object.keys(S.votes).find((k) => S.votes[k] && S.votes[k].id === el.dataset.vote);
+      if (type) await refreshVote(type);
+      go(S.view);
+    }
+  },
+
+  async "leader-cast"(el) {
+    const choice = el.dataset.choice === "true";
+    const res = await run("Leader vote", () => api("POST", `/api/votes/${el.dataset.vote}/cast`, { data: { choice } }));
+    if (res) {
+      S.boothMessage = res.passed ? "Vote passed." : `Recorded. Quorum ${res.quorum_met ? "met" : "not yet met"}.`;
+      await refreshVote(el.dataset.type);
+      go(S.view);
+    }
+  },
+
+  async "set-terms"() {
+    S.cashflowTerms = $("#terms").value;
+    go("cashflow");
+  },
+
+  async "propose-rules"(el) {
+    const preset = el.dataset.preset;
+    const res = await run("Propose rules", () => api("PUT", `/api/orders/${S.orderId}/rules`,
+      { data: { rework_preset: preset } }));
+    if (res) {
+      S.rules = res.rules || res;
+      await createVote("rules", "", { rework_preset: preset });
+      go("rules");
+    }
+  },
+
+  async "apply-rules"() {
+    const lock = await run("Lock rules", () => api("POST", `/api/orders/${S.orderId}/rules/lock`));
+    if (lock) { toast("Rules locked."); go("rules"); }
+  },
+
+  async "form-teams"() {
+    const res = await run("Propose teams", () => api("POST", `/api/orders/${S.orderId}/teams/form`));
+    if (res) { S.proposal = res; toast("Teams proposed."); go("allocation"); }
+  },
+
+  async "approve-teams"() {
+    if (!S.proposal) return;
+    const res = await run("Approve teams", () => api("POST", `/api/orders/${S.orderId}/teams/approve`,
+      { data: { proposal_id: S.proposal.proposal_id } }));
+    if (res) { toast("Teams approved."); S.proposal = null; go("allocation"); }
+  },
+
+  async "approve-teams-override"() {
+    if (!S.proposal) return;
+    const reason = $("#teams-reason").value.trim();
+    if (!reason) { toast("Give a reason for the override.", true); return; }
+    let teams;
+    try { teams = JSON.parse($("#teams-json").value); }
+    catch (_) { toast("Teams JSON is not valid.", true); return; }
+    const res = await run("Approve override", () => api("POST", `/api/orders/${S.orderId}/teams/approve`,
+      { data: { proposal_id: S.proposal.proposal_id, teams, reason } }));
+    if (res) { toast("Override approved and recorded."); S.proposal = null; go("allocation"); }
+  },
+
+  async "record-delivery"(el) {
+    const onTime = el.dataset.onTime === "true";
+    const res = await run("Record delivery", () => api("POST", `/api/orders/${S.orderId}/reliability`,
+      { data: { delivered_on_time: onTime } }));
+    if (res) { toast("Delivery recorded."); go("health"); }
+  },
+
+  async act(el) {
+    const method = el.dataset.method;
+    const path = el.dataset.path;
+    const body = JSON.parse(el.dataset.body || "null");
+    const res = await run("Action", () => api(method, path, body === null ? undefined : body));
+    if (res) { toast("Done."); go("today"); }
+  },
+
+  async "draft-settlement"() {
+    const res = await run("Draft settlement", () => api("POST", `/api/orders/${S.orderId}/settlement/draft`, {}));
+    if (res) { S.settlement = res; toast("Settlement drafted."); go("settlement"); }
+  },
+
+  async "open-payout-vote"() {
+    await createVote("payout_approval", "");
+    go("settlement");
+  },
+
+  async "approve-settlement"() {
+    const vote = S.votes.payout_approval;
+    if (!vote || !vote.passed) { toast("A passed payout vote is required.", true); return; }
+    const res = await run("Approve settlement", () => api("POST", `/api/orders/${S.orderId}/settlement/approve`,
+      { data: { vote_id: vote.id, wage_run: S.settlement.wage_run } }));
+    if (res) { toast("Settlement approved."); go("settlement"); }
+  },
+};
+
+async function simulateDay() {
+  const res = await run("Simulate day", () => api("POST", `/api/orders/${S.orderId}/simulate-day`, { data: { scenario: "S1" } }));
+  if (res) { toast(`Advanced to day ${res.current_day ?? "next"}.`); go(S.view); }
+}
+
+async function exportReport(format) {
+  if (!S.session) { toast("Sign in first.", true); return; }
+  const res = await run("Export", async () => {
+    const r = await fetch(`${S.base.replace(/\/$/, "")}/api/orders/${S.orderId}/report?format=${format}`, {
+      headers: { "X-API-Key": S.apiKey, "X-Sakhi-Session": S.session },
+    });
+    const contentType = r.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const data = await r.json().catch(() => ({}));
+      if (data.stub) throw new Error("Report downloads are not implemented by the API yet.");
+      throw new Error(data.detail || "The API did not return a downloadable report.");
+    }
+    if (!r.ok) throw new Error(`report ${r.status}`);
+    return r.blob();
+  });
+  if (!res) return;
+  const url = URL.createObjectURL(res);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${S.orderId}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* ---------- wiring ---------- */
+
+main.addEventListener("click", (event) => {
+  const el = event.target.closest("[data-action]");
+  if (!el || el.disabled) return;
+  const fn = handlers[el.dataset.action];
+  if (fn) fn(el);
+});
+
+document.querySelectorAll("[data-nav]").forEach((btn) => {
+  btn.addEventListener("click", () => go(btn.dataset.nav));
+});
+$("#btn-refresh").addEventListener("click", () => go(S.view));
+$("#btn-simulate").addEventListener("click", simulateDay);
+$("#btn-export-xlsx").addEventListener("click", () => exportReport("xlsx"));
+$("#btn-export-pdf").addEventListener("click", () => exportReport("pdf"));
+
+go(S.session ? "quote" : "connect");

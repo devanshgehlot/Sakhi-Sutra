@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sakhi Sutra · Leader dashboard</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Sakhi Sutra <span class="muted">Leader</span></div>
+    <div id="order-summary" class="order-summary muted">Not connected</div>
+    <div class="actions">
+      <button id="btn-refresh" class="ghost" type="button">Refresh</button>
+      <button id="btn-export-xlsx" class="ghost" type="button">Export Excel</button>
+      <button id="btn-export-pdf" class="ghost" type="button">Export PDF</button>
+      <button id="btn-simulate" class="primary" type="button">Simulate day</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" aria-label="Leader sections">
+      <button data-nav="connect" type="button">Connect</button>
+      <button data-nav="quote" type="button">Quote</button>
+      <button data-nav="cashflow" type="button">Cash flow</button>
+      <button data-nav="rules" type="button">Rules vote</button>
+      <button data-nav="allocation" type="button">Allocation</button>
+      <button data-nav="today" type="button">Today</button>
+      <button data-nav="quality" type="button">Quality checks</button>
+      <button data-nav="recovery" type="button">Recovery traces</button>
+      <button data-nav="calls" type="button">Call log</button>
+      <button data-nav="voice" type="button">Voice preview</button>
+      <button data-nav="health" type="button">Order health</button>
+      <button data-nav="fairness" type="button">Fairness ledger</button>
+      <button data-nav="settlement" type="button">Settlement</button>
+    </nav>
+
+    <main id="main" class="main" aria-live="polite"></main>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
