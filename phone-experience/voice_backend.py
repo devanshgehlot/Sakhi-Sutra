@@ -82,6 +82,7 @@ class VoiceCall:
     language: str = "en"
     session: sc.VoiceSession | None = None
     steps: list = field(default_factory=list)
+    consent_token: sc.ConsentToken | None = field(default=None, repr=False)
 
     def __post_init__(self):
         self.templates = renderer.load_templates()
@@ -98,17 +99,38 @@ class VoiceCall:
     # ---------------------------------------------------------------- login
     def _verify(self, member_id: str, pin: str) -> dict:
         try:
-            session, resp = self.client.voice_verify(member_id, pin)
+            if not self.consent_token:
+                return {"verified": False}
+            session, resp = self.client.voice_verify(member_id, pin, self.consent_token)
         except sc.PinLocked:
             return {"verified": False, "locked": True}
         except sc.VerifyFailed:
             return {"verified": False}
         self.session = session
+        self.consent_token = None  # the token is one-use after a successful verification
         return {"verified": True, "session_token": session.token, "role": session.role}
+
+    def consent(self, accepted: bool) -> Spoken:
+        """Record the caller's answer after the consent sentence has been read aloud."""
+        try:
+            token, result = self.client.voice_consent(accepted, self.language)
+        except sc.SakhiError:
+            return Spoken(self._errors_sentence(), False, "local", "consent_unavailable", True)
+        if not accepted:
+            self.steps.append("consent_declined")
+            return Spoken(result.get("message", "Consent was declined. Goodbye."), True,
+                          "backend", "consent_declined", True)
+        if token is None:
+            return Spoken(self._errors_sentence(), False, "local", "bad_consent_reply", True)
+        self.consent_token = token
+        self.steps += ["consent_line_played", "consent_given"]
+        return Spoken("Thank you. Please enter your member ID and PIN.", True, "local", "consent_given")
 
     def login(self, member_id: str, pin: str) -> pin_flow.Step:
         """Call once per PIN try. The backend counts failures and locks at three (HTTP 423); pin_flow mirrors it with the exact words.
         A network failure is NOT a wrong PIN: it ends the call with the callback sentence."""
+        if self.consent_token is None:
+            return pin_flow.Step("consent_required", "Please listen to the consent information before entering your ID and PIN.")
         try:
             step = self.pin.submit(member_id, pin)
         except sc.SakhiError:    # server down, bad service key, unexpected reply: NOT a wrong PIN, so it is never counted as one

@@ -1,13 +1,14 @@
 """Read-only dashboard endpoints expose existing backend records."""
 import unittest
+import os
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.database import Base
-from app.models import AgentTrace, CallLog, Member, Order, QualityCheck, Team
-from app.routers.api import agent_traces, calls, list_quality_checks
+from app.models import AgentTrace, CallLog, Event, Member, Order, Payout, QualityCheck, Team
+from app.routers.api import agent_traces, calls, list_quality_checks, report
 
 
 class DashboardReadEndpointsTests(unittest.TestCase):
@@ -58,6 +59,34 @@ class DashboardReadEndpointsTests(unittest.TestCase):
             agent_traces(order_id="missing", limit=10, db=self.db,
                          identity={"role": "leader"})
         self.assertEqual(missing.exception.status_code, 404)
+
+    def test_report_download_uses_saved_settlement_without_mutating_it(self):
+        self.db.add(Event(type="wage_run", order_id="order-a", payload={
+            "wage_run": "order-a-week-1", "stage_pools": {"stitching": 100},
+            "unallocated_stage_pools": {"stitching": 100}, "surplus_total": None,
+        }))
+        self.db.add(Payout(id="payout-a", member_id="member-a", wage_run="order-a-week-1",
+            gross=0, retention=0, liability=0, net=0, surplus_share=0, status="draft"))
+        self.db.commit()
+        before = self.db.query(Event).count()
+        identity = {"role": "leader", "sub": "leader"}
+
+        for fmt, magic in (("xlsx", b"PK"), ("pdf", b"%PDF")):
+            response = report("order-a", fmt, db=self.db, identity=identity)
+            try:
+                with open(response.path, "rb") as stream:
+                    self.assertTrue(stream.read(4).startswith(magic))
+                self.assertEqual(response.headers["content-disposition"].split("filename=")[1].strip('"'),
+                                 f"order-a_backend_report.{fmt}")
+            finally:
+                if os.path.exists(response.path):
+                    os.unlink(response.path)
+        self.assertEqual(self.db.query(Event).count(), before)
+
+    def test_report_requires_saved_payouts(self):
+        with self.assertRaises(HTTPException) as missing:
+            report("order-a", "xlsx", db=self.db, identity={"role": "leader"})
+        self.assertEqual(missing.exception.status_code, 409)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from app.database import get_db
 from app.dependencies import require_api_key
 from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, Member,
                         Order, Payout, Team, TeamEntry, TeamMember, VoiceMessage)
-from app.routers.voice_security import issue_session, read_session, verify_pin
+from app.routers.voice_security import issue_session, read_session, read_session_claims, verify_pin
 
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
 TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_status",
@@ -27,6 +27,12 @@ def _hours_text(hundredths: int) -> str:
 class VerifyRequest(BaseModel):
     member_id: str
     pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
+    consent_token: str = Field(min_length=16)
+
+
+class ConsentRequest(BaseModel):
+    accepted: bool
+    language: str = "en"
 
 
 class EntryRequest(BaseModel):
@@ -59,8 +65,34 @@ def _session_member(x_voice_session: str | None = Header(default=None, alias="X-
     return member
 
 
+@router.post("/consent")
+def consent(payload: ConsentRequest, db: Session = Depends(get_db)):
+    """Record an explicit choice before PIN verification; no audio is recorded by this prototype."""
+    language = payload.language.strip().lower()
+    if language != "en":
+        raise HTTPException(422, detail="Consent is currently supported in English only")
+    consent_id = str(uuid4())
+    row = CallLog(id=consent_id, member_id=None, ts=datetime.utcnow(), language=language,
+        steps_taken=["consent_line_played", "consent_given" if payload.accepted else "consent_declined"],
+        transcript_ref=None, outcome="consent_accepted" if payload.accepted else "consent_declined")
+    db.add(row)
+    db.commit()
+    if not payload.accepted:
+        return {"consent_given": False, "consent_token": None,
+                "message": "Consent was declined. No member data was accessed.", "stub": False}
+    return {"consent_given": True, "consent_token": issue_session("consent:" + consent_id,
+                "voice_consent"), "expires_in_minutes": 30, "stub": False}
+
+
 @router.post("/verify")
 def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
+    claims = read_session_claims(payload.consent_token)
+    if not claims or claims.get("role") != "voice_consent" or not str(claims.get("sub", "")).startswith("consent:"):
+        raise HTTPException(403, detail="Give consent before verifying your member ID and PIN")
+    consent_id = claims["sub"].split(":", 1)[1]
+    consent_row = db.get(CallLog, consent_id)
+    if not consent_row or consent_row.outcome != "consent_accepted":
+        raise HTTPException(403, detail="This consent has expired or has already been used")
     member = db.get(Member, payload.member_id)
     if not member:
         _log(db, None, "en", "verify", "unknown_member")
@@ -81,11 +113,24 @@ def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
             raise HTTPException(423, detail="Your PIN is locked after three failed tries. Your leader will call you.")
         raise HTTPException(401, detail=f"PIN was not verified. Attempts remaining: {3 - member.pin_failures}.")
     member.pin_failures = 0
+    consent_row.member_id = member.id
+    consent_row.outcome = "consent_accepted_and_verified"
+    member.consent_voice = True
     _log(db, member.id, member.language, "verify", "verified")
     token = issue_session(member.id, member.role)
+    teams = []
+    for assignment in db.query(TeamMember).filter_by(member_id=member.id).order_by(TeamMember.id).all():
+        team = db.get(Team, assignment.team_id)
+        order = db.get(Order, team.order_id) if team else None
+        day = max(1, order.current_day) if order else 1
+        if team and assignment.from_day <= day <= assignment.to_day:
+            teams.append({"team_id": team.id, "stage": team.stage,
+                          "role": assignment.role, "is_helper": assignment.is_helper})
     db.commit()
     return {"verified": True, "session_token": token, "expires_in_minutes": 30,
-            "member_id": member.id, "role": member.role, "stub": False}
+            "member_id": member.id, "role": member.role,
+            "team_id": teams[0]["team_id"] if len(teams) == 1 else None,
+            "teams": teams, "consent_recorded": True, "stub": False}
 
 
 @router.get("/message")

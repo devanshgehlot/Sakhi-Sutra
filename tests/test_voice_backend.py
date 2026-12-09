@@ -67,7 +67,18 @@ class ConformanceTests(unittest.TestCase):
 
 class VoiceCallTests(unittest.TestCase):
     def call(self, be):
-        return vb.VoiceCall(sc.SakhiClient(be.url, KEY))
+        call = vb.VoiceCall(sc.SakhiClient(be.url, KEY))
+        call.consent(True)
+        return call
+
+    def test_consent_is_required_and_declining_ends_before_pin(self):
+        with FakeBackend() as be:
+            call = vb.VoiceCall(sc.SakhiClient(be.url, KEY))
+            self.assertEqual(call.login("1", "1001").action, "consent_required")
+            declined = call.consent(False)
+            self.assertTrue(declined.end_call)
+            self.assertEqual(declined.status, "consent_declined")
+            self.assertFalse([p for m, p, h in be.state.requests if p == "/voice/verify"])
 
     def test_login_then_read_each_topic_verbatim(self):
         with FakeBackend() as be:
@@ -158,9 +169,9 @@ class VoiceCallTests(unittest.TestCase):
 
     def test_backend_down_is_a_kind_sentence_not_a_crash(self):
         dead = vb.VoiceCall(sc.SakhiClient("http://127.0.0.1:9", KEY, timeout=1))
-        step = dead.login("1", "1001")
-        self.assertEqual((step.action, step.end_call), ("callback_and_end", True))
-        self.assertEqual(step.say, "Sorry, I could not find that. Your leader will call you.")
+        step = dead.consent(True)
+        self.assertEqual((step.status, step.end_call), ("consent_unavailable", True))
+        self.assertEqual(step.text, "Sorry, I could not find that. Your leader will call you.")
 
     def test_bad_backend_reply_is_not_spoken(self):
         with FakeBackend() as be:

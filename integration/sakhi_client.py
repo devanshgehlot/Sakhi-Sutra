@@ -78,6 +78,11 @@ class VoiceSession:
     role: str = ""
 
 
+@dataclass(frozen=True)
+class ConsentToken:
+    token: str = field(repr=False)
+
+
 def _detail(raw: bytes) -> str:
     try:
         d = json.loads(raw.decode("utf-8")).get("detail", "")
@@ -147,8 +152,18 @@ class SakhiClient:
         return self._request("GET", "/health")
 
     # ------------------------------------------------------------------ /voice  (exact routes from the contract)
-    def voice_verify(self, member_id: str, pin: str) -> tuple[VoiceSession, dict]:
-        r = self._request("POST", "/voice/verify", body={"member_id": str(member_id), "pin": str(pin)})
+    def voice_consent(self, accepted: bool, language: str = "en") -> tuple[ConsentToken | None, dict]:
+        if not isinstance(accepted, bool):
+            raise ValueError("accepted must be true or false")
+        r = self._request("POST", "/voice/consent", body={"accepted": accepted, "language": language})
+        token = ConsentToken(r["consent_token"]) if r.get("consent_token") else None
+        return token, r
+
+    def voice_verify(self, member_id: str, pin: str, consent: ConsentToken) -> tuple[VoiceSession, dict]:
+        if not isinstance(consent, ConsentToken):
+            raise ValueError("an explicit voice_consent result is required before PIN verification")
+        r = self._request("POST", "/voice/verify", body={"member_id": str(member_id), "pin": str(pin),
+                                                               "consent_token": consent.token})
         return VoiceSession(r["session_token"], r["member_id"], r["role"]), r
 
     def voice_message(self, session: VoiceSession, member_id: str, topic: str, language: str = "en") -> dict:
@@ -197,7 +212,22 @@ class SakhiClient:
         return self._request("GET", "/api/calls", leader=leader_token)
 
     def get_report(self, order_id, leader_token, fmt: str = "xlsx") -> dict:
-        return self._request("GET", f"/api/orders/{order_id}/report", params={"format": fmt}, leader=leader_token)
+        """Download a report for a saved settlement; the route returns a binary file, not JSON."""
+        if fmt not in {"xlsx", "pdf"}:
+            raise ValueError("fmt must be xlsx or pdf")
+        path = f"/api/orders/{order_id}/report"
+        url = self.base_url + path + "?" + urllib.parse.urlencode({"format": fmt})
+        headers = {"X-API-Key": self._api_key, "X-Sakhi-Session": leader_token,
+                   "Accept": "application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+        status, raw = self._transport("GET", url, headers, None, self.timeout)
+        if 200 <= status < 300:
+            expected = b"%PDF" if fmt == "pdf" else b"PK"
+            if not raw.startswith(expected):
+                raise ApiError(status, "backend returned an invalid report file")
+            return raw
+        detail = _detail(raw)
+        cls = {401: SessionRequired, 403: Forbidden, 404: NotFound, 409: Conflict, 422: Unprocessable}.get(status, ApiError)
+        raise cls(status, detail)
 
     def get_vote(self, vote_id, leader_token) -> dict:
         return self._request("GET", f"/api/votes/{vote_id}", leader=leader_token)

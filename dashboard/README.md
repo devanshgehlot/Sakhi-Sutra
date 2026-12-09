@@ -18,10 +18,10 @@ with no build step and no external scripts or fonts.
 
 Top bar: Simulate day (scenario S1), Export Excel, Export PDF.
 
-The API's report download route is currently a stub. The export buttons detect
-that response and show an unavailable message instead of saving JSON with a
-misleading `.xlsx` or `.pdf` extension. Person 4's backend report builder is
-available separately under `exports/`.
+The export buttons download Excel or PDF from the API. The leader must first
+draft a settlement; report GET is read-only and returns a conflict if no saved
+wage run exists. Figures come from saved settlement and payout records, with
+unavailable inputs left marked as unavailable by the report builder.
 
 ## Votes
 

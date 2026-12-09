@@ -31,7 +31,7 @@ Report totals must match Person 3's settlement screen: compare them once both us
 
 ## Backend-driven report (new): `backend_report.py` and `build_backend_report.py`
 Separate from the sample-based schema above, because the real backend does not return everything the sample has. Verified against Person 1's code:
-* `GET /api/orders/{id}/report` is a **stub** (no data). The only source of stage pools is the response of `POST /api/orders/{id}/settlement/draft` (which creates a wage run, so this code never calls it: pass the response with `--draft-json`).
+* `GET /api/orders/{id}/report` now downloads Excel/PDF from an already saved settlement. It is read-only and returns 409 until a wage run exists. The standalone builder below can still consume a saved draft JSON.
 * Payout lines are re-read from `GET /api/members/{id}/statement` and must equal the draft response, or the report is refused.
 * Income received and actual materials are **not stored** by the backend: pass `--revenue-received` and `--materials-actual` (same values given when drafting) or they print as "not available".
 * **Not available:** approved hours per member, stage of each payout line, member names for payout lines, a list of overrides (pass `--vote-id`), and disputes not tied to a payout line. The call log is available as individual persisted voice events, but audio/transcripts are not captured.
@@ -40,7 +40,7 @@ Separate from the sample-based schema above, because the real backend does not r
 Run: `python exports/build_backend_report.py --order-id order-school-shirts --member-ids 1-10 --draft-json draft.json --revenue-received 56000 --materials-actual 29000`
 
 ## Reports from the REAL backend (`backend_report.py`, `build_backend_report.py`)
-`GET /api/orders/{id}/report` is still a **stub**, so it is not used for figures. The report is built from: the leader's saved `settlement/draft` response (stage pools, unallocated pools, surplus_total, payout lines),
+`GET /api/orders/{id}/report` now builds a downloadable report from persisted wage-run and payout records. The standalone builder can also use the leader's saved `settlement/draft` response (stage pools, unallocated pools, surplus_total, payout lines),
 each member's `GET /api/members/{id}/statement` (cross-check: figures must match or no report is made), `GET /api/orders/{id}` (planned costing), `GET /api/ledger/verify` and `GET /api/calls`.
 **Not available from the backend** (shown as NOT AVAILABLE with the reason): approved hours per member, stage per payout, income received and actual materials (inputs to the draft call, not stored), overrides/votes, disputes other than paused lines, call recordings/transcripts.
 `settlement/draft` changes backend state, so the builder never calls it unless `--call-draft` is given. Overhead appears only as "implied by backend surplus" when revenue, materials and surplus are all known.

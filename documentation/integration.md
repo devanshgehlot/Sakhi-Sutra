@@ -13,7 +13,7 @@ Your live check: `python integration/live_smoke_test.py` (see `integration/READM
 | `POST /voice/dispute`, `/voice/callback` | recorded; backend writes the call log | Connected (acknowledgement sentence from backend) |
 | `POST /api/quality-checks` | leader session; body `{"data":{...}}`; no tag/cause-code validation; `decided_by` from session | Connected (`backend_quality.record_quality_check`) |
 | `GET /api/calls` | **STUB: always returns no rows** | Reader written; report says "not available" |
-| `GET /api/orders/{id}/report` | **STUB: no report data** | Not used for figures |
+| `GET /api/orders/{id}/report` | Leader-only Excel/PDF download from a saved settlement | Read-only; returns 409 until a wage run exists |
 | `GET /api/ledger/verify` | `{ok, first_broken_seq, entries_checked, last_valid_hash}`; needs key + leader session | Connected: result printed in Excel and PDF |
 | Buyer: `POST /api/auth/buyer`, `GET /api/orders/{id}` | buyer session is order-scoped | Connected through a server route (key stays server-side); **response includes full costing** |
 
@@ -25,9 +25,9 @@ Your live check: `python integration/live_smoke_test.py` (see `integration/READM
 
 ## What each teammate must add (found while integrating)
 **Person 1**
-1. Implement `GET /api/calls` and `GET /api/orders/{id}/report` (both stubs). A report needs: approved hours per member, stage per payout, revenue received and actual materials (not stored), overrides/votes list, disputes list.
-2. Return `team_id` (and role) from `/voice/verify`; accept decimal hours or convert in code (LLMs must not turn 4.5 into 450).
-3. Add consent: a route or field (today `Member.consent_voice` is never set and `call_log` has no consent step).
+1. `GET /api/calls` returns persisted event rows. Report downloads are implemented from saved wage-run and payout data; revenue received, actual materials, votes/overrides, and some dispute details remain unavailable unless separately persisted.
+2. `/voice/verify` returns active team context; decimal hours are converted to integer hundredths in code. Verification now requires a consent token from `/voice/consent`.
+3. Consent choices are persisted in the call log and linked to the member after successful verification. Team approval of the spoken wording remains outstanding.
 4. Align `/voice/message` sentences with Appendix C or adopt `renderer.py`: `my_hours`, `team_progress`, raw `payout_status` words; `my_earnings` (net + surplus) vs `payout_status` (net only).
 5. Stop returning `costing` (floor price, wage rates) to buyer sessions; add buyer progress/sample/delivery fields if the buyer link should show them.
 6. Quality: a list route for past checks, a pending-review item, a `quality_flag` event, photo upload, the reference photo in the order response, and validation of `cause_code` / `defect_tag`.

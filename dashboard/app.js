@@ -9,6 +9,7 @@ const S = {
   apiKey: "",
   session: "",          // leader session token (X-Sakhi-Session)
   voiceSession: "",     // member session token from the vote booth (X-Voice-Session)
+  voiceConsentToken: "", // short-lived consent token used at member verification
   voiceMember: "",
   orderId: "order-school-shirts",
   view: "connect",
@@ -245,10 +246,13 @@ function boothHtml(type) {
     <h2>Vote booth</h2>
     <p class="muted small">Each voter casts with their own PIN. The leader cannot cast for members.</p>
     <p class="small">Open vote <span class="mono">${esc(vote.id)}</span> · ${vote.passed ? '<span class="badge ok">Passed</span>' : '<span class="badge">Open</span>'}</p>
+    <p class="small">This helper records your vote and member actions for the work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
+    <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label>
     <div class="row">
       <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
       <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="4 digits"></label>
       <button data-action="booth-verify" type="button">Verify member</button>
+      <button class="small-btn" data-action="booth-decline" type="button">Decline and cancel</button>
     </div>
     ${S.voiceSession ? `<p class="small">Verified member ${esc(S.voiceMember)}.</p>
       <div class="row">
@@ -478,10 +482,13 @@ async function callsView() {
 
 function voiceView() {
   return `<h1>Voice message preview</h1><p class="lead">Authenticate as the member first. The preview uses the backend's current prepared sentence.</p>
-    <div class="card"><h2>Member verification</h2><div class="row">
+    <div class="card"><h2>Member verification</h2>
+      <p class="small">This helper records details you choose to share, such as hours or team counts, for your work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
+      <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label><div class="row">
       <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
       <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="member PIN"></label>
       <button data-action="booth-verify" type="button">Verify member</button>
+      <button class="small-btn" data-action="booth-decline" type="button">Decline and cancel</button>
     </div>${S.voiceSession ? `<p class="small">Verified member ${esc(S.voiceMember)}. Session is held in memory for this page.</p>
       <div class="row"><label>Topic<select id="voice-topic">${["todays_target","team_progress","my_hours","my_earnings","payout_status","dispute_ack","callback_ack"].map(x=>`<option value="${x}">${x.replace(/_/g," ")}</option>`).join("")}</select></label>
       <label>Language<select id="voice-language"><option value="en">English</option></select></label>
@@ -706,12 +713,28 @@ const handlers = {
   async "booth-verify"() {
     const member = $("#booth-member").value.trim();
     const pin = $("#booth-pin").value.trim();
-    const res = await run("Verify", () => api("POST", "/voice/verify", { member_id: member, pin }, { voice: true }));
+    if (!$("#booth-consent")?.checked) { toast("Please confirm consent before entering member details.", true); return; }
+    const consent = await run("Record consent", () => api("POST", "/voice/consent", { accepted: true, language: "en" }));
+    if (!consent) return;
+    S.voiceConsentToken = consent.consent_token;
+    const res = await run("Verify", () => api("POST", "/voice/verify", { member_id: member, pin, consent_token: S.voiceConsentToken }, { voice: true }));
     if (res) {
       S.voiceSession = res.session_token;
+      S.voiceConsentToken = "";
       S.voiceMember = member;
       S.boothMessage = "";
       toast(`Member ${member} verified.`);
+      go(S.view);
+    }
+  },
+
+  async "booth-decline"() {
+    const result = await run("Record declined consent", () => api("POST", "/voice/consent", { accepted: false, language: "en" }));
+    if (result) {
+      S.voiceConsentToken = "";
+      S.voiceSession = "";
+      S.boothMessage = "Consent declined. No member record was accessed.";
+      toast(S.boothMessage);
       go(S.view);
     }
   },

@@ -15,6 +15,11 @@ def hdr(be, path):
 
 
 class ClientTests(unittest.TestCase):
+    def verify(self, client, member_id, pin):
+        consent, response = client.voice_consent(True)
+        self.assertTrue(response["consent_given"])
+        return client.voice_verify(member_id, pin, consent)
+
     def test_config_needs_a_key_and_reads_only_the_environment(self):
         old = os.environ.pop("SAKHI_API_KEY", None)
         try:
@@ -33,13 +38,13 @@ class ClientTests(unittest.TestCase):
         with FakeBackend() as be:
             bad = sc.SakhiClient(be.url, "wrong")
             with self.assertRaises(sc.SessionRequired):
-                bad.voice_verify("1", "1001")
+                bad.voice_consent(True)
             self.assertTrue(bad.health()["ok"])           # /health needs no key
 
     def test_verify_sends_api_key_and_returns_session_without_leaking_token(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, resp = c.voice_verify("2", "1002")
+            s, resp = self.verify(c, "2", "1002")
             self.assertEqual((s.member_id, s.role), ("2", "team_lead"))
             self.assertEqual(hdr(be, "/voice/verify")["x-api-key"], KEY)
             self.assertNotIn(s.token, repr(s))
@@ -47,7 +52,7 @@ class ClientTests(unittest.TestCase):
     def test_voice_routes_send_session_header_and_need_it(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, _ = c.voice_verify("1", "1001")
+            s, _ = self.verify(c, "1", "1001")
             r = c.voice_message(s, "1", "my_hours")
             self.assertEqual(hdr(be, "/voice/message")["x-voice-session"], s.token)
             self.assertTrue(r["ready_to_speak"])
@@ -58,24 +63,25 @@ class ClientTests(unittest.TestCase):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
             with self.assertRaises(sc.VerifyFailed) as e1:
-                c.voice_verify("3", "0000")
+                self.verify(c, "3", "0000")
             self.assertEqual(e1.exception.attempts_remaining, 2)
             with self.assertRaises(sc.VerifyFailed) as e2:
-                c.voice_verify("3", "0000")
+                self.verify(c, "3", "0000")
             self.assertEqual(e2.exception.attempts_remaining, 1)
             with self.assertRaises(sc.PinLocked):
-                c.voice_verify("3", "0000")
+                self.verify(c, "3", "0000")
             with self.assertRaises(sc.PinLocked):
-                c.voice_verify("3", "1003")            # correct PIN no longer works
+                self.verify(c, "3", "1003")            # correct PIN no longer works
 
     def test_unknown_member_is_a_failed_verify(self):
         with FakeBackend() as be, self.assertRaises(sc.VerifyFailed):
-            sc.SakhiClient(be.url, KEY).voice_verify("99", "1099")
+            c = sc.SakhiClient(be.url, KEY)
+            self.verify(c, "99", "1099")
 
     def test_member_cannot_read_or_act_for_someone_else(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, _ = c.voice_verify("1", "1001")
+            s, _ = self.verify(c, "1", "1001")
             with self.assertRaises(sc.Forbidden):
                 c.voice_message(s, "2", "my_earnings")
             with self.assertRaises(sc.Forbidden):
@@ -84,7 +90,7 @@ class ClientTests(unittest.TestCase):
     def test_log_hours_needs_read_back_and_integer_hundredths(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, _ = c.voice_verify("1", "1001")
+            s, _ = self.verify(c, "1", "1001")
             with self.assertRaises(sc.Conflict):
                 c.voice_log_hours(s, "1", "team-stitching", 450, False)
             for bad in (4.5, "450", True, None):
@@ -99,8 +105,8 @@ class ClientTests(unittest.TestCase):
     def test_only_a_team_lead_can_report_a_count(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            member, _ = c.voice_verify("1", "1001")
-            lead, _ = c.voice_verify("2", "1002")
+            member, _ = self.verify(c, "1", "1001")
+            lead, _ = self.verify(c, "2", "1002")
             with self.assertRaises(sc.Forbidden):
                 c.voice_report_count(member, "1", "team-stitching", 20, True)
             r = c.voice_report_count(lead, "2", "team-stitching", 20, True)
@@ -111,7 +117,7 @@ class ClientTests(unittest.TestCase):
     def test_dispute_and_callback_are_recorded(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, _ = c.voice_verify("1", "1001")
+            s, _ = self.verify(c, "1", "1001")
             self.assertEqual(c.voice_dispute(s, "1", "hours look wrong")["status"], "open")
             self.assertEqual(c.voice_callback(s, "1")["status"], "callback_requested")
             self.assertEqual((be.state.disputes, be.state.callbacks), ([("1", "hours look wrong")], ["1"]))
@@ -125,7 +131,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual((r["stub"], r["defects"]), (False, 1))
             self.assertEqual(hdr(be, "/api/quality-checks")["x-sakhi-session"], leader)
             self.assertEqual(be.state.quality[0]["decided_by"], "leader")      # server-derived, not sent by us
-            member, _ = c.voice_verify("1", "1001")
+            member, _ = self.verify(c, "1", "1001")
             with self.assertRaises(sc.SessionRequired):
                 c.post_quality_check("", body)
             with self.assertRaises(sc.Unprocessable):
@@ -136,15 +142,18 @@ class ClientTests(unittest.TestCase):
     def test_voice_session_cannot_use_leader_routes(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
-            s, _ = c.voice_verify("1", "1001")
+            s, _ = self.verify(c, "1", "1001")
             with self.assertRaises(sc.Forbidden):
                 c.get_calls(s.token)                  # a member token sent as X-Sakhi-Session is not a leader
 
-    def test_calls_and_report_are_stubs_and_ledger_verify_works(self):
+    def test_calls_and_binary_report_download_and_ledger_verify_work(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY); leader = c.leader_login()
             self.assertTrue(c.get_calls(leader)["stub"])
-            self.assertTrue(c.get_report("order-school-shirts", leader, "pdf")["stub"])
+            self.assertEqual(c.get_report("order-school-shirts", leader, "pdf"), b"%PDF-fake")
+            self.assertEqual(c.get_report("order-school-shirts", leader, "xlsx"), b"PK-fake-xlsx")
+            with self.assertRaises(ValueError):
+                c.get_report("order-school-shirts", leader, "docx")
             self.assertTrue(c.ledger_verify(leader)["ok"])
             be.state.ledger = {"ok": False, "first_broken_seq": 3, "entries_checked": 2, "last_valid_hash": "h", "reason": "entry hash does not match its contents"}
             self.assertEqual(c.ledger_verify(leader)["first_broken_seq"], 3)

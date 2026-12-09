@@ -1,7 +1,7 @@
 """Settlement report built from REAL backend data (Person 1), with every gap shown instead of filled in.
 
 WHAT THE BACKEND ACTUALLY GIVES TODAY (read from api-contract.md and app/routers/api.py):
-  * GET /api/orders/{id}/report is a STUB (no data), so it is not used for figures.
+  * GET /api/orders/{id}/report returns an Excel/PDF download from a saved settlement; it never creates a wage run.
   * POST /api/orders/{id}/settlement/draft returns stage pools, unallocated pools, surplus_total and payout lines. It is a MUTATING call (it creates
     the wage run on first use), so this module never calls it by itself: pass the leader's saved draft response, or opt in with call_draft=True.
   * GET /api/members/{id}/statement (leader session) returns each member's payout lines. Used to cross-check the draft figures.

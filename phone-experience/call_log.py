@@ -1,6 +1,5 @@
 """Builds one call_log record in the shared contract shape (PDF 4.6): id, member_id, ts, language, steps_taken, transcript_ref, outcome.
-`id` is assigned by Person 1's database, so it is not set here. Consent is recorded as STEPS because the contract has no consent column
-(see README: ask Person 1 whether to add one). This module never sends anything: Person 1's /voice routes write the row.
+`id` is assigned by the backend. Consent choices are stored as call-log steps before PIN verification; this helper does not send anything.
 """
 from __future__ import annotations
 
@@ -9,7 +8,7 @@ from datetime import datetime, timezone
 
 # Suggested step names (Person 4's proposal, not in the PDF: agree with Persons 1, 2 and 3 so the dashboard can show them).
 KNOWN_STEPS = [
-    "greeting", "consent_line_played", "recording_accepted", "recording_declined", "language_chosen",
+    "greeting", "consent_line_played", "consent_given", "consent_declined", "recording_accepted", "recording_declined", "language_chosen",
     "id_entered_keypad", "id_entered_spoken", "pin_entered_keypad", "pin_entered_spoken",
     "pin_verified", "pin_wrong", "pin_locked", "silence_retry", "silence_end", "unclear_retry", "unclear_end",
     "menu_1_target_progress", "menu_2_hours", "menu_3_earnings_payout", "menu_4_report_hours", "menu_4_report_count",
@@ -17,8 +16,8 @@ KNOWN_STEPS = [
     "message_read", "dispute_opened", "callback_requested", "goodbye",
 ]
 # Steps Person 1's backend ACTUALLY writes today (app/routers/voice.py `_log`): one call_log row per call event, each with ONE step.
-BACKEND_STEPS = ["verify", "log_hours", "report_count", "dispute", "callback"]   # plus "message:<topic>"
-BACKEND_OUTCOMES = ["verified", "failed", "locked", "unknown_member", "spoken", "provisional", "open", "callback_requested"]
+BACKEND_STEPS = ["consent_line_played", "consent_given", "consent_declined", "verify", "log_hours", "report_count", "dispute", "callback"]   # plus "message:<topic>"
+BACKEND_OUTCOMES = ["consent_accepted", "consent_declined", "consent_accepted_and_verified", "verified", "failed", "locked", "unknown_member", "spoken", "provisional", "open", "callback_requested"]
 _LONG_NUMBER = re.compile(r"\d{4,}")   # a PIN, spoken ID or Aadhaar-like number must never end up in the log
 
 

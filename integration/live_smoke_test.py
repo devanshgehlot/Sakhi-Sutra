@@ -81,8 +81,11 @@ def main():
     show("PASS" if led.get("ok") else "INFO", "GET /api/ledger/verify", json.dumps({k: led.get(k) for k in ("ok", "first_broken_seq", "entries_checked")}))
     calls = client.get_calls(leader)
     show("INFO", "GET /api/calls", "STUB: returns no rows" if calls.get("stub") else f"{len(calls.get('calls', []))} rows")
-    rep = client.get_report(a.order_id, leader)
-    show("INFO", "GET /api/orders/{id}/report", "STUB: no report data" if rep.get("stub") else "real data: update exports/backend_report.py")
+    try:
+        rep = client.get_report(a.order_id, leader)
+        show("PASS", "GET /api/orders/{id}/report", f"downloaded {len(rep)} bytes")
+    except sc.Conflict:
+        show("INFO", "GET /api/orders/{id}/report", "no saved settlement yet; draft one before downloading")
     if a.write:
         sp = call.submit_hours(a.team_id, 450, "yes")
         show("PASS" if sp.ok else "INFO", "POST /voice/log-hours (4.5 hours, provisional)", sp.status)

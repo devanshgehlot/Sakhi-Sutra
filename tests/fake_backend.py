@@ -53,6 +53,13 @@ class Handler(BaseHTTPRequestHandler):
         raw = json.dumps(obj).encode(); self.send_response(status)
         self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
 
+    def _send_bytes(self, status, raw, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n)) if n else {}
@@ -72,7 +79,13 @@ class Handler(BaseHTTPRequestHandler):
     # -------- /voice
     def _voice(self, method, p, q, b):
         st = self.state
+        if p == "/voice/consent" and method == "POST":
+            if not b.get("accepted"):
+                return self._send(200, {"consent_given": False, "consent_token": None, "stub": False})
+            return self._send(200, {"consent_given": True, "consent_token": "consent-token-for-tests", "stub": False})
         if p == "/voice/verify" and method == "POST":
+            if b.get("consent_token") != "consent-token-for-tests":
+                return self._send(403, {"detail": "Give consent before verifying your member ID and PIN"})
             m = b.get("member_id")
             if m not in ROLES:
                 return self._send(401, {"detail": "We could not verify those details. Please ask your leader for help."})
@@ -191,7 +204,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/calls":
             return self._send(200, {"stub": True, "operation": "calls", "calls": []})
         if p.endswith("/report"):
-            return self._send(200, {"stub": True, "operation": "report", "order_id": p.split("/")[3], "format": q.get("format", "xlsx"), "download_url": None, "ledger_verify_url": "/api/ledger/verify"})
+            fmt = q.get("format", "xlsx")
+            raw = b"%PDF-fake" if fmt == "pdf" else b"PK-fake-xlsx"
+            media = "application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            return self._send_bytes(200, raw, media)
         if p == "/api/ledger/verify":
             return self._send(200, st.ledger)
         if p.endswith("/today"):

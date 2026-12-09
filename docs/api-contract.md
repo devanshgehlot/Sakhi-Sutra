@@ -32,12 +32,12 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | POST | `/api/orders/{order_id}/settlement/draft`, `/api/orders/{order_id}/settlement/approve` | Draft / approve group settlement |
 | POST | `/api/payouts/{payout_id}/receipt` | Record receipt |
 | GET | `/api/calls` | Call log |
-| GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Report stub |
+| GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Leader-only Excel/PDF download from an already saved settlement; does not create or mutate a settlement |
 | GET | `/api/ledger/verify`; POST `/api/admin/tamper`; POST `/api/admin/reset` | Ledger/admin stubs and seed reset |
 
 ## Voice `/voice` routes
 
-`POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
+`POST /voice/consent`, `POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
 
 ## Important implementation notes
 
@@ -73,7 +73,7 @@ Recovery action approval accepts a persisted `Proposal` whose `type` is a recove
 
 ## Voice tools (implemented)
 
-`POST /voice/verify` checks a salted PIN hash, returns a signed 30-minute session token, and locks the member after three failed attempts. Send the returned token as `X-Voice-Session` to the remaining voice routes. The member ID in a request must match the token. `GET /voice/message?member_id=1&topic=my_hours&language=en` returns a prepared English sentence generated from stored records; missing data produces a safe fallback. `POST /voice/log-hours` requires `member_id`, `team_id`, `hours` in hundredths, and `read_back_confirmed:true`; rendered hours retain fractional values (450 hundredths is spoken as 4.5 hours). `POST /voice/report-count` additionally requires the verified member to be that team's lead. Disputes and callbacks are persisted and call-log events are recorded. Demo seed PINs are 1001–1010 for member IDs 1–10; they are for prototype use only.
+`POST /voice/consent` records an explicit accepted/declined choice before PIN verification. Accepted choices return a signed, short-lived, single-use `consent_token`, which must be included in `POST /voice/verify`; declined choices return no token and stop the flow. Successful verification associates the consent event with that member and sets `Member.consent_voice`. This prototype logs work events, not call audio. Verification returns the assigned active team context when available, a signed 30-minute session token, and locks the member after three failed attempts. Send the returned session token as `X-Voice-Session` to the remaining voice routes. The member ID in a request must match the token. `GET /voice/message?member_id=1&topic=my_hours&language=en` returns a prepared English sentence generated from stored records; missing data produces a safe fallback. `POST /voice/log-hours` requires `member_id`, `team_id`, `hours` in hundredths, and `read_back_confirmed:true`; the voice client converts decimal hours exactly (450 hundredths is 4.5 hours). `POST /voice/report-count` additionally requires the verified member to be that team's lead. Disputes and callbacks are persisted and call-log events are recorded. Demo seed PINs are 1001–1010 for member IDs 1–10; they are for prototype use only.
 
 ## Settlement (implemented)
 

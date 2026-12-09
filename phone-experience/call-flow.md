@@ -11,11 +11,11 @@ The agent never adds, rounds or calculates a number. It only reads text returned
 | # | Step | What the agent says (English) | Notes |
 |---|---|---|---|
 | 1 | **Greeting** | "Hello. This is the phone helper for your work team." ⚠ | Agent speaks first (Lyzr setting, PDF 4.9 step 4) |
-| 2 | **Consent line** (first call: full) | "This call is recorded to keep your work record correct. Only your leader can see it. You can ask me to stop recording at any time." ⚠ ("only your leader": confirm with Persons 1 and 3 who can open the call log) | Covers: what is recorded, who sees it, how to decline (PDF 4.10). Later calls: a shorter reminder is an open decision ⚠ |
-| 2b | If she asks to stop | "Okay. I will stop recording." ⚠ | Recording is optional. Log step `recording_declined`. Stopping the recording itself depends on Person 2 / Lyzr: **not confirmed** |
+| 2 | **Consent line** (before ID/PIN) | "This helper records details you choose to share, such as hours or team counts, for your work record. It does not record call audio in this prototype. Your leader can review those details. You can say no or end the call at any time." ⚠ | Draft wording; the team must approve it before real calls. It accurately describes current event logging and does not claim audio recording. |
+| 2b | If she declines | "I understand. I will not access your work record. Goodbye." | Call `POST /voice/consent` with `accepted:false`; the call ends and no PIN is requested. |
 | 3 | **Language** | Only languages that passed verification. With English only, skip the question and say: "We will speak in English." ⚠ | Hindi/Kannada: add only after a native speaker approves the sentences AND the Day 1 call passes (PDF 4.10) |
 | 4 | **ID** | "Please type your ID on the phone keypad." | Keypad preferred. Spoken fallback: see `pin-flow.md` |
-| 5 | **PIN** | "Now please type your four number PIN on the keypad." | Never say a PIN aloud. Failure wording: `pin-flow.md` |
+| 5 | **PIN** | "Now please type your four number PIN on the keypad." | Only after `POST /voice/consent` returns an accepted consent token. Pass that token in `POST /voice/verify`. Never say a PIN aloud. Failure wording: `pin-flow.md` |
 | 5b | Verified | "Thank you. You are logged in." | Nothing about amounts, hours or counts is said before this |
 | 6 | **Main menu** | See "Menu" below | |
 | 7 | **Read a prepared message** (keys 1, 2, 3) | Reads EXACTLY the text from `get_message` | Topics in the table below |
@@ -52,18 +52,15 @@ Menu repeats at most twice, then goes to goodbye.
 ## Never do
 Say any amount, hours or count before verification. Guess or explain pay rules. Answer other questions: say "I will ask your leader to call you back" and call `request_callback`.
 
-## Call log: what to record (one `call_log` row per call)
-Contract fields: `member_id, ts, language, steps_taken, transcript_ref, outcome` (`id` set by Person 1's database). The contract has **no consent column**,
-so consent is recorded as steps: `consent_line_played`, then `recording_accepted` or `recording_declined`. Suggested step names are in `call_log.py` (`KNOWN_STEPS`):
-agree them with Persons 1, 2 and 3. Never put a PIN, ID or Aadhaar-like number in the log (`build_call_log` refuses 4+ digit numbers).
-Recordings are optional and auto-deleted after 30 days. The log keeps only a transcript reference.
+## Call log: consent and events
+Consent is stored as a `CallLog` event (`consent_line_played` plus `consent_given` or `consent_declined`). Before PIN verification, the event has no member ID. On successful verification, the backend links it to the verified member and marks `Member.consent_voice` true. The signed consent token expires after 30 minutes and cannot be reused after successful verification. No audio is recorded in this prototype; `transcript_ref` remains empty. Never put a PIN or long personal identifier in a log.
 
 ## Real backend notes (see `backend-integration.md`)
-The backend writes one `call_log` row per call event itself and has **no consent endpoint**, so the consent steps in the table above cannot be recorded yet (Person 1).
+The backend writes one `call_log` row per event, requires accepted consent before PIN verification, and returns the active team assignment when available.
 Sentences for menu 1, 2 and 3 come from the backend's `GET /voice/message` and currently differ from Appendix C for `my_hours` and `team_progress`.
 
 ## Open items before this script is "approved"
 1. Team reads it aloud and approves the ⚠ wording.
 2. Person 2 confirms what Lyzr can do: keypad capture, stop recording on request, speaking pace, static `X-API-Key` header, passing `X-Voice-Session`.
-3. Person 1: return `team_id` from verify; accept decimal hours or convert in code (backend wants hundredths); add a consent route/field; implement `GET /api/calls`. Details: `backend-integration.md`.
+3. Person 2: update the Lyzr voice flow to read the approved consent line, call `/voice/consent`, stop on a decline, and pass the returned token to `/voice/verify`. Do not deploy to real callers until the wording is approved.
 4. A real call test (not done): see `telephony-setup.md`. The backend wiring (`voice_backend.py`) is tested only against a stand-in server.
