@@ -4,7 +4,7 @@ Used by phone-experience/, quality-check/ and exports/. Standard library only (n
 
 Auth model (as implemented by Person 1):
   * EVERY route except GET /health needs the service key header  X-API-Key.
-  * /voice/* (except /voice/verify) also need  X-Voice-Session  (token returned by /voice/verify, 30 minutes).
+  * Protected /voice/* routes also need X-Voice-Session (token returned by verify_member, 30 minutes); consent and verify_member do not.
   * Leader/dashboard routes need  X-Sakhi-Session  (token from POST /api/auth/leader, which itself only needs the service key).
 The API key is read ONLY from the environment (SAKHI_API_KEY). It is never written to a file, a log or an error message.
 This client is for server-side / scripted use. Never put the key in browser code.
@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
@@ -170,9 +171,12 @@ class SakhiClient:
         return self._request("GET", "/voice/message", params={"member_id": member_id, "topic": topic, "language": language}, voice=session)
 
     def voice_log_hours(self, session, member_id, team_id, hours_hundredths: int, read_back_confirmed: bool, day: int | None = None) -> dict:
+        """Take exact internal hundredths and send decimal hours to the voice API."""
         if isinstance(hours_hundredths, bool) or not isinstance(hours_hundredths, int):
             raise ValueError("hours must be an integer number of hundredths of an hour (450 = 4.5 hours)")
-        body = {"member_id": member_id, "team_id": team_id, "hours": hours_hundredths, "read_back_confirmed": bool(read_back_confirmed)}
+        decimal_hours = float(Decimal(hours_hundredths) / Decimal(100))
+        body = {"member_id": member_id, "team_id": team_id, "hours": decimal_hours,
+                "read_back_confirmed": bool(read_back_confirmed)}
         if day is not None:
             body["day"] = day
         return self._request("POST", "/voice/log-hours", body=body, voice=session)

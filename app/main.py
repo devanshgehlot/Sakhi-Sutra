@@ -27,8 +27,16 @@ def health():
 def voice_openapi():
     spec = get_openapi(title="Sakhi Sutra Voice Tools", version=app.version,
                        routes=voice.router.routes)
-    spec["servers"] = [{"url": "/voice"}]
+    spec["servers"] = [{"url": settings.public_base_url.rstrip("/") + "/voice"}]
     spec["paths"] = {path.removeprefix("/voice"): value for path, value in spec["paths"].items()}
+    # OpenAPI security arrays mean OR between objects; protected voice routes
+    # require both the service key and the member session, so publish one object.
+    for path, path_item in spec["paths"].items():
+        for method, operation in path_item.items():
+            if method not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            operation["security"] = ([{"SakhiApiKey": []}] if path in {"/consent", "/verify"}
+                                      else [{"SakhiApiKey": [], "SakhiVoiceSession": []}])
     return spec
 
 

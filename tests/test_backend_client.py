@@ -87,7 +87,7 @@ class ClientTests(unittest.TestCase):
             with self.assertRaises(sc.Forbidden):
                 c.voice_callback(s, "2")
 
-    def test_log_hours_needs_read_back_and_integer_hundredths(self):
+    def test_log_hours_client_converts_exact_hundredths_to_decimal_api_hours(self):
         with FakeBackend() as be:
             c = sc.SakhiClient(be.url, KEY)
             s, _ = self.verify(c, "1", "1001")
@@ -97,7 +97,8 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.voice_log_hours(s, "1", "team-stitching", bad, True)
             r = c.voice_log_hours(s, "1", "team-stitching", 450, True)
-            self.assertEqual((r["status"], r["hours"], r["leader_confirmation_required"]), ("provisional", 450, True))
+            self.assertEqual((r["status"], r["hours"], r["hours_hundredths"], r["leader_confirmation_required"]),
+                             ("provisional", 4.5, 450, True))
             with self.assertRaises(sc.Conflict):                      # same day twice
                 c.voice_log_hours(s, "1", "team-stitching", 100, True)
             self.assertEqual(be.state.hours[("1", "team-stitching", 6)], 450)

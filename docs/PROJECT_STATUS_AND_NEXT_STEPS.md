@@ -5,10 +5,10 @@
 
 ## Current state
 
-- The shared integration branch is `integration/team-work`.
-- This work starts from integration commit `5133208` (`Document project progress and remaining tasks`) on `integration/team-work`; that commit includes the prior dashboard integration at `6a14495`.
-- The branch includes the Devansh baseline, Person 3's dashboard branch, Person 4's modules, and the current integration fixes. The deployment branch has **not** been merged or deployed from this work.
-- Python verification: **197 tests pass**. `phone-experience/template_validator.py` reports `Voice templates: OK`.
+- The integrated baseline `integration/team-work` was merged into `Devansh` in PR #1.
+- Current voice-contract refinements are on `feat/voice-openapi-contract`, based on the merged `Devansh` branch. This follow-up is not yet merged or deployed.
+- The integrated baseline includes the Devansh work, Person 3's dashboard branch, Person 4's modules, Person 2's existing recovery integration, and integration fixes.
+- Python verification for the current voice-contract branch: **200 tests pass**. `phone-experience/template_validator.py` reports `Voice templates: OK`.
 - Node.js 22.23.2 was installed locally as an ignored portable tool. Buyer portal tests and production build pass; `npm audit` reports zero vulnerabilities. The lockfile is committed, while the local runtime and `node_modules` are ignored.
 
 ## What the project contains
@@ -80,14 +80,15 @@ Use the original handoff and Person 1 checklist as the source of truth. At minim
 3. Refresh Person 2's Lyzr voice tool schema and flow for `/voice/consent`, the required `consent_token`, and team context returned by verify. Confirm that service credentials remain in the tool configuration, not model prompts.
 4. Review the report endpoint behavior: it downloads only from a saved settlement, marks unavailable source figures, and requires a leader session.
 5. Confirm deployed database persistence and Render configuration before relying on live state; deployment itself has not been performed from this integration branch.
-6. The current local completion check passes: `python -m unittest discover -s tests -q` (197 tests), `phone-experience/template_validator.py`, `npm test`, `npm run build`, `node --check dashboard/app.js`, and `npm audit`.
+6. The current local completion check passes: `python -m unittest discover -s tests -q` (200 tests), `phone-experience/template_validator.py`, `npm test`, `npm run build`, `node --check dashboard/app.js`, and `npm audit`.
 
 ### Person 2 — Lyzr setup and voice-tool verification
 
-1. Confirm the custom OpenAPI tools point at the current Render base URL and current voice OpenAPI document (`/openapi/voice.json`).
-2. Configure the service key as a static secret/header and pass the member `session_token` as `X-Voice-Session` on later member calls; never ask the model to produce either secret.
-3. Update the voice agent flow to read the team-approved consent wording, call `/voice/consent`, stop on decline, and pass the returned consent token to `/voice/verify`. Use the team context returned by verify where needed.
+1. Refresh the custom OpenAPI tool from `/openapi/voice.json`; it now has the full Render server URL, Appendix A operation IDs, response schemas, and documented auth.
+2. Configure `X-API-Key` as a static secret. Protected member calls also require `X-Voice-Session`; never ask the model to produce either secret. `log_hours` now accepts decimal hours such as `4.5`.
+3. Update the voice agent flow to read the team-approved consent wording, call `/voice/consent`, stop on decline, and pass the returned consent token to `verify_member`. Use the team context returned by verify where needed.
 4. Run a real Lyzr test call after the backend deployment and check the service logs for the request. Keep test data and member PINs private.
+5. Do not use a fixed PIN on the shared Render demo database for integration testing. The current seeded IDs/PINs are shared demo credentials and reset changes shared data. Use the isolated in-memory tests, or create a separately configured staging service and database before issuing a dedicated test member.
 
 ### Person 3 — dashboard finishing and review
 
