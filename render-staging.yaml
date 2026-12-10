@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: sakhi-sutra-api-staging
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: Devansh
+    autoDeploy: false
+    healthCheckPath: /health
+    envVars:
+      - key: SAKHI_API_KEY
+        generateValue: true
+      - key: SAKHI_DATABASE_URL
+        fromDatabase:
+          name: sakhi-sutra-staging-db
+          property: connectionString
+      - key: SAKHI_ENVIRONMENT
+        value: staging
+      - key: SAKHI_PUBLIC_BASE_URL
+        value: https://sakhi-sutra-api-staging.onrender.com
+
+databases:
+  - name: sakhi-sutra-staging-db
+    databaseName: sakhi_sutra_staging
+    user: sakhi_sutra_staging
+    plan: free
+    region: singapore
