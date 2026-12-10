@@ -51,9 +51,11 @@ def main() -> int:
         db.add(Order(id=order_id, buyer="Staging Test Buyer", item="voice test pieces",
                      qty=10, deadline_day=12, current_day=0, status="in_progress",
                      materials_unit=0, offer=0, quote=0, payment_terms="A", checklist=[]))
+        db.flush()
         db.add(Stage(id="stage-staging-cutting", order_id=order_id, stage="cutting",
                      qty=10, piece_rate=1, start_day=1, end_day=12, base_daily_target=1))
         db.add(Team(id=team_id, order_id=order_id, stage="cutting"))
+        db.flush()
         db.add(TeamMember(member_id=member_id, team_id=team_id, role="team_lead",
                           from_day=1, to_day=12, is_helper=False))
         for day in range(1, 13):
