@@ -5,6 +5,7 @@ It reproduces the status codes, headers, request bodies and response shapes that
 follows the contract as I read it; it does NOT prove the real backend behaves the same. Run integration/live_smoke_test.py for that.
 """
 import base64, hashlib, hmac, json, threading, time
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -111,15 +112,22 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/voice/log-hours":
             if not b.get("read_back_confirmed"):
                 return self._send(409, {"detail": "Read the hours back and get a yes before saving"})
-            if not isinstance(b.get("hours"), int) or b["hours"] < 0 or not b.get("team_id"):
+            if isinstance(b.get("hours"), bool) or not isinstance(b.get("hours"), (int, float)) or b["hours"] < 0 or not b.get("team_id"):
                 return self._send(422, {"detail": "hours and team_id are required"})
+            try:
+                scaled = Decimal(str(b["hours"])) * 100
+                if scaled != scaled.to_integral_value():
+                    return self._send(422, {"detail": "hours must have no more than two decimal places"})
+                hours_hundredths = int(scaled)
+            except (InvalidOperation, ValueError):
+                return self._send(422, {"detail": "hours must be decimal hours"})
             if TEAM[me] != b["team_id"]:
                 return self._send(403, {"detail": "You are not assigned to that team"})
             key = (me, b["team_id"], b.get("day") or 6)
             if key in st.hours:
                 return self._send(409, {"detail": "Hours were already reported for this day"})
-            st.hours[key] = b["hours"]
-            return self._send(200, {"id": "att-1", "status": "provisional", "hours": b["hours"], "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False})
+            st.hours[key] = hours_hundredths
+            return self._send(200, {"id": "att-1", "status": "provisional", "hours": float(Decimal(hours_hundredths) / 100), "hours_hundredths": hours_hundredths, "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False})
         if p == "/voice/report-count":
             if ROLES[me] != "team_lead":
                 return self._send(403, {"detail": "Only a stage team lead can report the team's count"})

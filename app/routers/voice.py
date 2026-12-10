@@ -1,8 +1,11 @@
 from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, WithJsonSchema
+from fastapi.security import APIKeyHeader
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,6 +17,9 @@ from app.routers.voice_security import issue_session, read_session, read_session
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
 TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_status",
           "dispute_ack", "callback_ack", "errors"}
+voice_session_header = APIKeyHeader(name="X-Voice-Session", scheme_name="SakhiVoiceSession",
+                                    auto_error=False,
+                                    description="Signed member session returned by verify_member; required for member data and actions.")
 
 
 def _hours_text(hundredths: int) -> str:
@@ -24,25 +30,121 @@ def _hours_text(hundredths: int) -> str:
     return f"{whole}.{fractional}"
 
 
+def _hours_to_hundredths(hours: Decimal) -> int:
+    """Convert an exact decimal-hours request to the integer storage unit."""
+    scaled = hours * 100
+    if scaled != scaled.to_integral_value():
+        raise HTTPException(422, detail="hours must have no more than two decimal places")
+    return int(scaled)
+
+
 class VerifyRequest(BaseModel):
-    member_id: str
-    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
-    consent_token: str = Field(min_length=16)
+    member_id: str = Field(description="The caller's member ID.")
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$", description="Member PIN. Never speak or log it.")
+    consent_token: str = Field(min_length=16, description="Short-lived token returned by record_voice_consent after acceptance.")
 
 
 class ConsentRequest(BaseModel):
-    accepted: bool
-    language: str = "en"
+    accepted: bool = Field(description="Explicit caller choice. False ends the flow before member lookup.")
+    language: str = Field(default="en", description="Consent language. Only English (en) is currently supported.")
 
 
-class EntryRequest(BaseModel):
+DecimalHours = Annotated[Decimal, Field(ge=0, le=24, max_digits=4, decimal_places=2),
+    WithJsonSchema({"type": "number", "minimum": 0, "maximum": 24, "multipleOf": 0.01,
+                    "description": "Decimal hours, e.g. 4.5. Converted exactly to integer hundredths for storage."})]
+
+
+class LogHoursRequest(BaseModel):
     member_id: str
-    hours: int | None = None  # hundredths of an hour
-    team_id: str | None = None
-    qty: int | None = None
-    day: int | None = None
-    read_back_confirmed: bool = False
+    team_id: str
+    hours: DecimalHours
+    read_back_confirmed: bool
+    day: int | None = Field(default=None, ge=1)
+
+
+class ReportCountRequest(BaseModel):
+    member_id: str
+    team_id: str
+    qty: int = Field(ge=0)
+    read_back_confirmed: bool
+    day: int | None = Field(default=None, ge=1)
+
+
+class DisputeRequest(BaseModel):
+    member_id: str
     note: str | None = None
+
+
+class CallbackRequest(BaseModel):
+    member_id: str
+
+
+class ConsentResponse(BaseModel):
+    consent_given: bool
+    consent_token: str | None = Field(default=None, description="Returned only when accepted; treat as a secret.")
+    expires_in_minutes: int | None = None
+    message: str | None = None
+    stub: bool = False
+
+
+class TeamContext(BaseModel):
+    team_id: str
+    stage: str
+    role: str
+    is_helper: bool
+
+
+class VerifyResponse(BaseModel):
+    verified: bool
+    session_token: str = Field(description="Signed member session; send as X-Voice-Session on protected voice calls.")
+    expires_in_minutes: int
+    member_id: str
+    role: str
+    team_id: str | None
+    teams: list[TeamContext]
+    consent_recorded: bool
+    stub: bool = False
+
+
+class MessageResponse(BaseModel):
+    member_id: str
+    topic: str
+    language: str
+    text: str
+    ready_to_speak: bool
+    stub: bool = False
+
+
+class LogHoursResponse(BaseModel):
+    id: str
+    status: Literal["provisional"]
+    hours: DecimalHours = Field(description="Submitted hours in decimal form, for example 4.5.")
+    hours_hundredths: int = Field(description="Exact stored unit; 4.5 hours is 450.")
+    read_back_confirmed: bool
+    leader_confirmation_required: bool
+    stub: bool = False
+
+
+class ReportCountResponse(BaseModel):
+    id: str
+    status: Literal["provisional"]
+    qty: int
+    read_back_confirmed: bool
+    leader_confirmation_required: bool
+    stub: bool = False
+
+
+class DisputeResponse(BaseModel):
+    id: str
+    member_id: str
+    status: Literal["open"]
+    stub: bool = False
+
+
+class CallbackResponse(BaseModel):
+    member_id: str
+    status: Literal["callback_requested"]
+    stub: bool = False
 
 
 def _log(db: Session, member_id: str | None, language: str, step: str, outcome: str):
@@ -56,7 +158,7 @@ def _append_ledger(db: Session, action: str, payload: dict):
     append_ledger(db, action, payload)
 
 
-def _session_member(x_voice_session: str | None = Header(default=None, alias="X-Voice-Session"),
+def _session_member(x_voice_session: str | None = Depends(voice_session_header),
                     db: Session = Depends(get_db)) -> Member:
     member_id = read_session(x_voice_session or "")
     member = db.get(Member, member_id) if member_id else None
@@ -65,7 +167,8 @@ def _session_member(x_voice_session: str | None = Header(default=None, alias="X-
     return member
 
 
-@router.post("/consent")
+@router.post("/consent", operation_id="record_voice_consent", response_model=ConsentResponse,
+             summary="Record caller consent")
 def consent(payload: ConsentRequest, db: Session = Depends(get_db)):
     """Record an explicit choice before PIN verification; no audio is recorded by this prototype."""
     language = payload.language.strip().lower()
@@ -84,7 +187,11 @@ def consent(payload: ConsentRequest, db: Session = Depends(get_db)):
                 "voice_consent"), "expires_in_minutes": 30, "stub": False}
 
 
-@router.post("/verify")
+@router.post("/verify", operation_id="verify_member", response_model=VerifyResponse,
+             summary="Verify member ID and PIN",
+             responses={401: {"description": "Unknown member or incorrect PIN."},
+                        403: {"description": "Consent token missing, invalid, expired, or already used."},
+                        423: {"description": "Member PIN is locked after three failed attempts."}})
 def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
     claims = read_session_claims(payload.consent_token)
     if not claims or claims.get("role") != "voice_consent" or not str(claims.get("sub", "")).startswith("consent:"):
@@ -133,7 +240,10 @@ def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
             "teams": teams, "consent_recorded": True, "stub": False}
 
 
-@router.get("/message")
+@router.get("/message", operation_id="get_message", response_model=MessageResponse,
+            summary="Get a prepared member voice message",
+            responses={401: {"description": "Missing or invalid X-Voice-Session."},
+                       403: {"description": "Requested member ID does not match the authenticated member."}})
 def message(member_id: str, topic: str, language: str = "en",
             member: Member = Depends(_session_member), db: Session = Depends(get_db)):
     if member_id != member.id:
@@ -195,15 +305,20 @@ def _render_message(db: Session, member: Member, topic: str) -> str:
     return "Sorry, I could not find that. Your leader will call you."
 
 
-@router.post("/log-hours")
-def log_hours(payload: EntryRequest, member: Member = Depends(_session_member),
+@router.post("/log-hours", operation_id="log_hours", response_model=LogHoursResponse,
+             summary="Report member hours",
+             responses={401: {"description": "Missing or invalid X-Voice-Session."},
+                        403: {"description": "Member ID or team does not match the authenticated member."},
+                        409: {"description": "Read-back was not confirmed or hours already exist for this day."}})
+def log_hours(payload: LogHoursRequest, member: Member = Depends(_session_member),
               db: Session = Depends(get_db)):
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only report her own hours")
     if not payload.read_back_confirmed:
         raise HTTPException(409, detail="Read the hours back and get a yes before saving")
-    if payload.hours is None or payload.hours < 0 or not payload.team_id:
+    if payload.hours is None or not payload.team_id:
         raise HTTPException(422, detail="hours and team_id are required")
+    hours_hundredths = _hours_to_hundredths(payload.hours)
     row = db.query(TeamMember).filter_by(member_id=member.id, team_id=payload.team_id).first()
     if not row:
         raise HTTPException(403, detail="You are not assigned to that team")
@@ -212,23 +327,28 @@ def log_hours(payload: EntryRequest, member: Member = Depends(_session_member),
     day = payload.day or max(1, order.current_day)
     if db.query(Attendance).filter_by(member_id=member.id, team_id=team.id, day=day).first():
         raise HTTPException(409, detail="Hours were already reported for this day")
-    flags = {"messages": ["please re-check: hours exceed the 6-hour daily cap"]} if payload.hours > 600 else {}
+    flags = {"messages": ["please re-check: hours exceed the 6-hour daily cap"]} if hours_hundredths > 600 else {}
     attendance = Attendance(id=str(uuid4()), member_id=member.id, team_id=team.id,
-        day=day, hours=payload.hours, source="call", status="provisional", flags=flags)
+        day=day, hours=hours_hundredths, source="call", status="provisional", flags=flags)
     db.add(attendance)
     db.add(Event(type="attendance_logged", order_id=team.order_id,
                  payload={"attendance_id": attendance.id, "source": "call"}))
     _append_ledger(db, "attendance_logged", {"attendance_id": attendance.id,
-        "member_id": member.id, "team_id": team.id, "day": day, "hours": payload.hours,
+        "member_id": member.id, "team_id": team.id, "day": day, "hours": hours_hundredths,
         "source": "call"})
     _log(db, member.id, member.language, "log_hours", "provisional")
     db.commit()
     return {"id": attendance.id, "status": "provisional", "hours": payload.hours,
+            "hours_hundredths": hours_hundredths,
             "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False}
 
 
-@router.post("/report-count")
-def report_count(payload: EntryRequest, member: Member = Depends(_session_member),
+@router.post("/report-count", operation_id="report_count", response_model=ReportCountResponse,
+             summary="Report team piece count",
+             responses={401: {"description": "Missing or invalid X-Voice-Session."},
+                        403: {"description": "Member is not the authenticated team lead for this team."},
+                        409: {"description": "Read-back was not confirmed."}})
+def report_count(payload: ReportCountRequest, member: Member = Depends(_session_member),
                  db: Session = Depends(get_db)):
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only report for herself")
@@ -258,8 +378,11 @@ def report_count(payload: EntryRequest, member: Member = Depends(_session_member
             "read_back_confirmed": True, "leader_confirmation_required": True, "stub": False}
 
 
-@router.post("/dispute")
-def open_dispute(payload: EntryRequest, member: Member = Depends(_session_member),
+@router.post("/dispute", operation_id="open_dispute", response_model=DisputeResponse,
+             summary="Open a member dispute",
+             responses={401: {"description": "Missing or invalid X-Voice-Session."},
+                        403: {"description": "Member ID does not match the authenticated member."}})
+def open_dispute(payload: DisputeRequest, member: Member = Depends(_session_member),
                  db: Session = Depends(get_db)):
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only dispute her own record")
@@ -278,8 +401,11 @@ def open_dispute(payload: EntryRequest, member: Member = Depends(_session_member
     return {"id": dispute_id, "member_id": member.id, "status": "open", "stub": False}
 
 
-@router.post("/callback")
-def callback(payload: EntryRequest, member: Member = Depends(_session_member),
+@router.post("/callback", operation_id="request_callback", response_model=CallbackResponse,
+             summary="Request a leader callback",
+             responses={401: {"description": "Missing or invalid X-Voice-Session."},
+                        403: {"description": "Member ID does not match the authenticated member."}})
+def callback(payload: CallbackRequest, member: Member = Depends(_session_member),
              db: Session = Depends(get_db)):
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only request her own callback")

@@ -8,7 +8,7 @@ and tested against a stand-in server (`tests/fake_backend.py`). Run the smoke te
 | Header | Needed on | Where it comes from |
 |---|---|---|
 | `X-API-Key` | every route except `GET /health` | the service key (Person 1 / Render). **Environment only: never in a file, the browser, or git** |
-| `X-Voice-Session` | `/voice/*` except `/voice/verify` | `session_token` from `POST /voice/verify` (30 minutes; the member in the request must match the token) |
+| `X-Voice-Session` | Protected `/voice/*` routes | `session_token` from `verify_member` (30 minutes); every protected route checks that the request member ID matches the token |
 | `X-Sakhi-Session` | leader routes (`/api/quality-checks`, `/api/calls`, `/api/ledger/verify`, statements ...) | `POST /api/auth/leader` (needs only the service key) |
 
 ## Setup (PowerShell, from the project folder)

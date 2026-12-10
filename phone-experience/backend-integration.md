@@ -9,7 +9,7 @@ Code: `voice_backend.py` (one call, step by step), `backend_conformance.py` (sen
 | Consent, before ID + PIN | `POST /voice/consent {accepted, language}` | Accepted: signed short-lived `consent_token`. Declined: no token; stop before asking for ID/PIN. |
 | ID + PIN | `POST /voice/verify {member_id, pin, consent_token}` | 200: signed `session_token`, role, and active team context. 401: wrong PIN (detail contains "Attempts remaining: N"; **we never speak that**, we use our own words). **423: locked after the 3rd wrong try**: the call ends kindly. A correct PIN after lockout still returns 423 |
 | Menu 1, 2, 3 | `GET /voice/message?member_id&topic&language` + `X-Voice-Session` | the returned `text` is spoken **verbatim**. Refused if `ready_to_speak` is not true or the member differs |
-| Menu 4 (member) | `POST /voice/log-hours {member_id, team_id, hours, read_back_confirmed:true}` | sent only after her "yes". `hours` is an **integer in hundredths** (450 = 4.5 h). Provisional until the leader confirms. A second report for the same day is 409 |
+| Menu 4 (member) | `POST /voice/log-hours {member_id, team_id, hours, read_back_confirmed:true}` | sent only after her "yes". `hours` is decimal hours (e.g. `4.5`); the API stores exact integer hundredths (`450`). Provisional until the leader confirms. A second report for the same day is 409 |
 | Menu 4 (team lead) | `POST /voice/report-count {member_id, team_id, qty, read_back_confirmed:true}` | 403 unless she is that team's lead |
 | Menu 5 | `POST /voice/dispute {member_id, note?}` then message `dispute_ack` | |
 | Menu 0 / anything else | `POST /voice/callback {member_id}` then message `callback_ack` | |
@@ -34,7 +34,7 @@ Decision for the team: either Person 1 adopts `renderer.py` (single source) or t
 ## Gaps found: who must act
 **Person 1**
 1. `/voice/verify` now returns `team_id` when the member has exactly one active team, plus a `teams` list for current assignments.
-2. `hours` remains integer hundredths at the API boundary. `voice_backend.hours_to_hundredths` is the exact-decimal reference; Person 2 should use code/tool logic for conversion and must not rely on the language model to do arithmetic.
+2. `hours` is decimal hours at the voice API boundary (e.g. `4.5`) and is converted exactly to integer hundredths for storage. Person 2 should pass the decimal value directly; never ask the language model to convert units.
 3. `POST /voice/consent` records accepted/declined consent before PIN verification. Accepted consent returns a short-lived token that `/voice/verify` now requires. A successful PIN links the consent event to the member and sets `Member.consent_voice`.
 4. `GET /api/calls?limit=100` returns persisted `CallLog` event rows (one row per event). Audio and transcript capture are still not implemented.
 5. `/voice/dispute` is not tied to a payout line (`payout_line_id` is null) while the PDF says a dispute pauses one line (the statement-ack and `/api/disputes` routes do that).
