@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -15,6 +16,7 @@ from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Ev
 from app.routers.voice_security import issue_session, read_session, read_session_claims, verify_pin
 
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
+logger = logging.getLogger("sakhi.voice.auth")
 TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_status",
           "dispute_ack", "callback_ack", "errors"}
 voice_session_header = APIKeyHeader(name="X-Voice-Session", scheme_name="SakhiVoiceSession",
@@ -161,6 +163,8 @@ def _append_ledger(db: Session, action: str, payload: dict):
 def _session_member(x_voice_session: str | None = Depends(voice_session_header),
                     db: Session = Depends(get_db)) -> Member:
     member_id = read_session(x_voice_session or "")
+    logger.info("voice_session_auth header_present=%s token_valid=%s",
+                bool(x_voice_session), bool(member_id))
     member = db.get(Member, member_id) if member_id else None
     if not member:
         raise HTTPException(401, detail="Verify your member ID and PIN before continuing")
