@@ -29,14 +29,24 @@ def voice_openapi():
                        routes=voice.router.routes)
     spec["servers"] = [{"url": settings.public_base_url.rstrip("/") + "/voice"}]
     spec["paths"] = {path.removeprefix("/voice"): value for path, value in spec["paths"].items()}
-    # OpenAPI security arrays mean OR between objects; protected voice routes
-    # require both the service key and the member session, so publish one object.
+    # Keep the static service key as OpenAPI auth. Publish the short-lived
+    # member session as an operation header parameter so tool callers can pass
+    # it dynamically from verify_member's response.
+    session_parameter = {
+        "name": "X-Voice-Session",
+        "in": "header",
+        "required": True,
+        "description": "Signed session_token returned by verify_member. Pass it on this call; never log or disclose it.",
+        "schema": {"type": "string", "minLength": 1},
+    }
+    spec.get("components", {}).get("securitySchemes", {}).pop("SakhiVoiceSession", None)
     for path, path_item in spec["paths"].items():
         for method, operation in path_item.items():
             if method not in {"get", "post", "put", "patch", "delete"}:
                 continue
-            operation["security"] = ([{"SakhiApiKey": []}] if path in {"/consent", "/verify"}
-                                      else [{"SakhiApiKey": [], "SakhiVoiceSession": []}])
+            operation["security"] = [{"SakhiApiKey": []}]
+            if path not in {"/consent", "/verify"}:
+                operation.setdefault("parameters", []).append(session_parameter.copy())
     return spec
 
 
