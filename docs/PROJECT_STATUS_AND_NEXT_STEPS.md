@@ -3,6 +3,8 @@
 **Prepared:** 10 December 2026  
 **Purpose:** Handoff summary for the team; this records what is integrated, what still needs work, and a practical order for finishing it.
 
+> **Status notice (12 December 2026):** This document predates the merged voice-session fix (PR #5) and subsequent staging tests, so some statements below are stale. Use [prototype-closeout-status.md](prototype-closeout-status.md) as the current checklist. The current merged branch passes 201 Python tests and the voice-template validator.
+
 ## Current state
 
 - The integrated baseline `integration/team-work` was merged into `Devansh` in PR #1.

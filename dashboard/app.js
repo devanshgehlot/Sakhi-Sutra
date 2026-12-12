@@ -69,11 +69,21 @@ async function api(method, path, body, options = {}) {
   }
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
-  const res = await fetch(S.base.replace(/\/$/, "") + path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(S.base.replace(/\/$/, "") + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (cause) {
+    const err = new Error(
+      `Could not reach ${S.base}. Check that the API is running and that SAKHI_CORS_ORIGINS includes this dashboard's exact origin (${location.origin}).`
+    );
+    err.cause = cause;
+    err.network = true;
+    throw err;
+  }
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
@@ -170,8 +180,10 @@ function connectView() {
 async function quoteView() {
   const order = await api("GET", `/api/orders/${S.orderId}`);
   S.order = order;
-  const c = order.costing;
-  const offerValue = order.offer ?? c.floor_price;
+  const c = S.evaluation?.costing ?? order.costing;
+  const evaluatedOffer = S.evaluation?.offer;
+  const evaluatedMaterials = S.evaluation?.materials_unit;
+  const offerValue = evaluatedOffer ?? order.offer ?? c.floor_price;
   const ev = S.evaluation;
 
   let evalHtml = "";
@@ -192,7 +204,7 @@ async function quoteView() {
     <div class="tile"><div class="label">Floor price</div><div class="value">${rs(c.floor_price)}</div></div>
     <div class="tile"><div class="label">Target price</div><div class="value">${rs(c.target_price)}</div></div>
     <div class="tile"><div class="label">Quote</div><div class="value">${rs(order.quote)}</div></div>
-    <div class="tile"><div class="label">Buyer offer</div><div class="value">${rs(order.offer)}</div></div>
+    <div class="tile"><div class="label">Buyer offer</div><div class="value">${rs(evaluatedOffer ?? order.offer)}</div></div>
   </div>
   <div class="grid">
     <div class="card">
@@ -201,14 +213,14 @@ async function quoteView() {
         <tr><td>Materials</td><td class="num">${rs(c.materials_total)}</td></tr>
         <tr><td>Wages</td><td class="num">${rs(c.wages_total)}</td></tr>
         <tr><td>Overhead</td><td class="num">${rs(c.overhead_total)}</td></tr>
-        <tr><td>Materials per piece</td><td class="num">${rs(order.materials_unit)}</td></tr>
+        <tr><td>Materials per piece</td><td class="num">${rs(evaluatedMaterials ?? order.materials_unit)}</td></tr>
       </table>
     </div>
     <div class="card">
       <h2>Evaluate an offer</h2>
       <div class="row">
         <label>Buyer offer (rupees)<input id="offer" type="number" min="0" step="1" value="${esc(offerValue)}"></label>
-        <label>Materials per piece<input id="materials" type="number" min="0" step="1" value="${esc(order.materials_unit)}"></label>
+        <label>Materials per piece<input id="materials" type="number" min="0" step="1" value="${esc(evaluatedMaterials ?? order.materials_unit)}"></label>
       </div>
       <button class="primary" data-action="evaluate-offer" type="button">Evaluate</button>
       ${evalHtml}
@@ -679,7 +691,7 @@ const handlers = {
     const materials = Number($("#materials").value);
     const res = await run("Evaluate", () => api("POST", `/api/orders/${S.orderId}/offer`,
       { data: { offer, materials_unit: materials } }));
-    if (res) { S.evaluation = res; go("quote"); }
+    if (res) { S.evaluation = { ...res, offer, materials_unit: materials }; go("quote"); }
   },
 
   async "accept-offer"() {
@@ -694,6 +706,8 @@ const handlers = {
       }
       data.vote_id = vote.id;
     }
+    data.offer = ev.offer;
+    data.materials_unit = ev.materials_unit;
     const res = await run("Accept offer", () => api("POST", `/api/orders/${S.orderId}/offer/accept`, { data }));
     if (res) { toast("Offer accepted."); S.evaluation = null; go("quote"); }
   },

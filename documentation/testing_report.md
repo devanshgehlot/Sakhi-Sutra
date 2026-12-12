@@ -1,29 +1,30 @@
-# Testing report: integrated branch
+# Current verification report
 
-Last local integration run: 2026-12-10, Windows, Python 3.14.
+**Updated:** 13 December 2026. This report summarizes repository checks and owner-reported prototype runs; it does not claim independent observation of the user's browser or Render account.
 
-## Verified in this workspace
+## Automated checks previously reported
 
-| Command | Result |
-|---|---|
-| `.venv\\Scripts\\python.exe -m unittest discover -s tests -v` | **189 passed, 0 failed** |
-| `.venv\\Scripts\\python.exe phone-experience/template_validator.py` | OK |
-| Import `app.main` and construct FastAPI application | OK |
+| Check | Result | Evidence/source |
+|---|---|---|
+| Python suite: `py -m unittest discover -s tests -q` | **201 passed, 0 failed** | Reported run in the integrated workspace on 12 Dec 2026. Python emitted ResourceWarning/DeprecationWarning messages, but the suite completed successfully. |
+| Voice template validator: `py phone-experience\\template_validator.py` | **Voice templates: OK** | Reported run in the integrated workspace on 12 Dec 2026. |
+| Buyer portal tests: `npm test` | **2 passed, 0 failed** | Owner ran with portable Node.js 22.23.2 under `.tools`. |
+| Buyer portal production build: `npm run build` | **Succeeded** | Owner ran Next.js 15.5.29 build; listed routes compiled. |
 
-Node.js and npm are not installed in this workspace, so the buyer portal's `npm test` and Next.js build could not be run here. The buyer proxy and browser flow have not been checked against the live Render service.
+## Manual prototype checks reported by owner
 
-## Limits of these checks
+- Local leader dashboard pages and actions were exercised, including quote/cost evaluation, offer acceptance, both cash-flow terms, rules voting and lock, allocation approval, Today queue, quality sample capture, settlement draft/approval, fairness ledger check, and PDF/Excel exports.
+- Exported settlement values were compared with the UI: gross Rs 5,880, retention Rs 294, and net Rs 5,586. Ledger integrity showed 23 entries checked and verified.
+- Local voice security checks: regular member team-count attempt returned 403; repeated invalid PIN attempts returned 423 lockout.
+- Staging voice: direct API-key authentication passed. Owner reports testing the seven Lyzr voice actions; staging Today queue showed a 4.5-hour entry and a count of 3, both later leader-approved.
+- Recovery Agent: owner ran a live proposal with recorded tool results and validation. A failed first response was followed by a valid retry, and the deadline-extension proposal was approved. CSV statuses RA-01–RA-09 and RA-20 are `PASS_LIVE`, RA-10–RA-11 are `PASS_LIVE_TOOL`; RA-12–RA-19 remain `NOT_RUN` live and `PASS_UNIT`.
 
-The Python integration tests use `tests/fake_backend.py`, a stand-in for HTTP contract behavior. They cover authentication headers, common status handling, lockout, voice read-back, hours conversion, quality checks, and report reconciliation. They do not verify a live telephony call, provider keypad capture, real photo evaluation, or the buyer portal.
+## Not verified / remaining limits
 
-## NOT verified
-* Person 4's `integration/live_smoke_test.py` against the Render backend.
-* Telephony, Lyzr, a real phone call, keypad capture, stop-recording, 30-day deletion.
-* Photo evaluation (no photos, no model call); evaluation table is still pending.
-* Next.js build, the buyer server route against a running backend, buyer link in a browser.
-* The sentence fixture (`backend_sentences_fixture.json`) was transcribed by hand from the source, not captured live.
-* Reports from real settlement data (needs a real draft response; missing fields are shown as NOT AVAILABLE).
-* Field interviews, usability test, screenshots, video.
+- The 30-case voice evaluation matrix is still `NOT_RUN` unless updated with actual run evidence.
+- Realtime vs Pipeline mode must be resolved against the project rubric; the shared builder screenshot showed Realtime selected while the handoff requests Pipeline.
+- No inbound telephone call or keypad/DTMF test is confirmed. No Hindi/Kannada native-speaker validation or automated image-quality evaluation is confirmed.
+- No participant interviews or usability sessions were conducted. Published research is design rationale, not local field validation.
+- Buyer sample approval and delivery remain mock actions; no real money movement occurs.
 
-## Known backend gaps found (details in `documentation/integration.md`)
-Stub `GET /api/calls` and report route; no `team_id` from verify; hours in hundredths; no consent route; sentences differ from Appendix C; buyer sessions receive full costing; no quality list/review/photo routes; report inputs not stored.
+See `docs/prototype-closeout-status.md` for the current demo sequence and project limits. User-provided screenshots and exports are retained separately in the local `Evidence/` folder and are intentionally not included in this repository commit.

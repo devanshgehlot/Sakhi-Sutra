@@ -350,20 +350,26 @@ def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(g
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, detail="Order not found")
+    offer_rupees = payload.data.get("offer", order.offer)
+    if isinstance(offer_rupees, bool) or not isinstance(offer_rupees, int) or offer_rupees < 0:
+        raise HTTPException(422, detail="data.offer must be a non-negative whole-rupee integer")
+    materials_unit = payload.data.get("materials_unit", order.materials_unit)
+    if isinstance(materials_unit, bool) or not isinstance(materials_unit, int) or materials_unit < 0:
+        raise HTTPException(422, detail="data.materials_unit must be a non-negative whole-rupee integer")
     vote_id = payload.data.get("vote_id")
     vote = db.get(Vote, vote_id) if vote_id else None
-    costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
-    evaluation = evaluate_offer(offer=order.offer or 0, qty=order.qty,
+    costing = compute_costing(qty=order.qty, materials_unit=materials_unit)
+    evaluation = evaluate_offer(offer=offer_rupees, qty=order.qty,
                                 floor_price=costing["floor_price"])
     if evaluation["requires_override"] and not (
         vote and vote.order_id == order_id and vote.type == "price_override" and vote.passed
     ):
         raise HTTPException(409, detail="Below-floor offer requires a passed price_override vote")
-    if order.offer is None:
-        raise HTTPException(422, detail="Order has no buyer offer")
-    order.quote = order.offer
+    order.offer = offer_rupees
+    order.materials_unit = materials_unit
+    order.quote = offer_rupees
     order.status = "accepted"
-    append_ledger(db, "offer_accepted", {"order_id": order_id, "offer": order.offer,
+    append_ledger(db, "offer_accepted", {"order_id": order_id, "offer": offer_rupees,
                                          "vote_id": vote.id if vote else None})
     db.commit()
     return {"order_id": order_id, "accepted_quote": order.quote, "status": order.status,
