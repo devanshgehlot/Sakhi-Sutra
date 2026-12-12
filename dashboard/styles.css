@@ -137,6 +137,12 @@ button.small-btn { padding: 4px 10px; font-size: 13px; }
 .queue-item .title { font-weight: 600; }
 .queue-item .actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .evidence { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.recovery-evidence { margin-top: 8px; }
+.recovery-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
+.recovery-option { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.recovery-option strong { text-transform: capitalize; }
+.recovery-option.recommended { border-color: var(--accent); }
+.recovery-message { display: grid; gap: 4px; margin-top: 10px; padding: 10px; border-left: 3px solid var(--accent); background: var(--surface); }
 
 .chart { width: 100%; height: auto; display: block; }
 .chart .zero { stroke: var(--muted); stroke-dasharray: 4 4; stroke-width: 1; }

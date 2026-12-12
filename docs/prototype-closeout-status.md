@@ -1,36 +1,58 @@
-# Prototype closeout status
+# Prototype status for review and demo
 
 **Updated:** 13 December 2026
-**Basis:** Sakhi Sutra Team Handoff v2, repository records, and the owner's reported local and staging results.
-**Evidence note:** User-reported checks are identified as such; they are not participant validation.
+**Basis:** Team Handoff v2, repository implementation, and the owner's reported local and staging runs. Reported results are not independent observation or participant validation.
 
-## Completed and reported
+## Is the whole prototype complete?
 
-- Integration changes, including dynamic `X-Voice-Session` documentation for protected voice operations, are merged into `Devansh` (PR #5).
-- Staging voice service authentication passed a direct PowerShell check. The owner reports the seven Lyzr staging voice actions were tested; staging hours and team-count records appeared in the Today queue and were subsequently leader-approved.
-- Local voice authorization checks returned 403 for a regular member attempting a team-count report and 423 after repeated invalid PIN attempts.
-- The owner exercised the leader dashboard workflow: custom buyer offer/material cost evaluation and acceptance, cash-flow views, rules vote and lock, team allocation approval, Today queue, quality sample entry, settlement draft and approval, fairness ledger verification, and PDF/Excel exports.
-- The settlement shown in the exported reports matched the displayed payout: gross Rs 5,880, retention Rs 294, and net Rs 5,586. The fairness ledger showed 23 entries verified. These are prototype records, not real money movement.
-- Recovery Agent live results are recorded for RA-01–RA-09 and RA-20; RA-10 and RA-11 are tool-only live checks. A local proposal trace showed a rejected first model response, a valid retry, and a leader-approved deadline extension. RA-12–RA-19 remain `NOT_RUN` live with `PASS_UNIT` recorded; do not describe them as live-tested.
-- Earlier recorded checks: Python suite reported 201 passed; voice template validator passed; buyer portal tests reported 2 passed; Next.js production build succeeded.
-- Secondary research rationale and an interview/usability guide are prepared. No participant interviews, usability sessions, or participant quotes are claimed.
+**The core workflow is demoable; the full handoff is not complete.** The owner reports a successful local leader flow through pricing, cash flow, rules, teams, Today, quality entry, settlement, ledger verification, and exports. Staging voice actions and a Recovery Agent proposal were also exercised. Several handoff requirements still lack evidence or depend on external Lyzr, telephony, or participant access.
 
-## Remaining before claiming a broader validated prototype
+## Where agentic AI is used
 
-1. Complete and record actual outcomes in `voice-agent-evaluation.csv` (30 cases); current rows remain `NOT_RUN` unless the owner updates them with evidence.
-2. Resolve the voice-mode requirement against the rubric. The shared builder screenshot showed Realtime selected while the handoff calls for Pipeline. If Pipeline is required, configure it and repeat relevant tests; otherwise document the rubric-approved Realtime choice.
-3. Confirm whether an inbound phone number/call and keypad/DTMF capture are required. Neither has been demonstrated; use a clearly labeled Studio call/demo fallback if unavailable.
-4. Keep the demo English-only until Hindi/Kannada speech is checked by native speakers.
-5. Conduct participant interviews and usability checks if access becomes available. Published research is design rationale, not validation of this workflow.
+1. **Member Voice Agent (Lyzr Studio, configured outside this repository):** handles the conversation, consent, verification, fixed-menu requests, read-back, and calls the FastAPI voice tools. The API returns prepared messages and performs protected writes. The owner reports successful Studio tests of the seven staging voice tools. The shared builder screenshot showed Realtime mode; Pipeline mode required by the handoff has not been confirmed.
+2. **Recovery Agent (Lyzr, called by FastAPI):** `POST /api/orders/{order_id}/recovery/agent-propose` obtains risk and option results computed by Python, asks the configured Lyzr agent to rank/explain those results, validates the response, retries once, and records traces. It creates a pending proposal only. A leader decision is required before the backend changes the deadline/team plan.
 
-## Known prototype limits
+**Code remains authoritative:** prices, risk, option consequences, and payouts are computed by deterministic backend code. The LLM does not calculate or execute them.
 
-- Buyer sample approval and delivery are mock/demo actions.
-- Quality samples are leader-entered; automated photo evaluation is not demonstrated.
-- No real money movement is implemented; settlement is a record and approval flow.
-- Dashboard authentication is suitable for a controlled prototype only; the service key is held in browser memory. Do not use this setup as a production security design.
-- Recovery cases RA-12–RA-19 have unit evidence only. Keep their live status as `NOT_RUN` unless actually executed with traceable evidence.
+## Handoff coverage
+
+| Handoff item | Current status | Evidence / remaining work |
+|---|---|---|
+| P0 quote, costing, loss warning and override vote | Implemented; owner exercised quote and offer flow | Keep the below-floor vote/reason path in the presentation if demonstrating it. |
+| P0 cash-flow planner | Implemented; owner compared Terms A and B | Dashboard screenshots show balances and funding gaps. |
+| P0 locked rules, stage teams, daily targets/carry-over | Implemented; owner reported a passed rules vote and team approval | One staging allocation screenshot showed a separate pending team proposal; explain this is distinct from Recovery Agent approval. |
+| P0 hours/count entries, leader confirmation, Simulate Day | Implemented; local and staging writes reported | Staging Today queue showed voice hours/count rows and successful leader approvals. |
+| P0 risk and Recovery Agent | Implemented and live proposal exercised | RA-01–RA-09 and RA-20 `PASS_LIVE`; RA-10–RA-11 `PASS_LIVE_TOOL`; RA-12–RA-19 `NOT_RUN` live, `PASS_UNIT`. A live invalid-schema response was retried successfully; no deliberate fabricated-number live test was evidenced. |
+| P0 settlement, group approval, ledger | Implemented; owner reported approved settlement and verified ledger | Exported payout reconciled in the report at gross Rs 5,880, retention Rs 294, net Rs 5,586; ledger showed 23 verified entries. No money moves. |
+| P0 member phone voice agent | Lyzr Studio flow reported working | Real inbound telephone call and DTMF are not confirmed. Pipeline mode is not confirmed. Use a clearly labeled Studio demo fallback if phone service is unavailable. |
+| P0 field validation | **Not completed** | No SHG leader was available. The handoff allows published secondary research as fallback, but that is not a real interview, quote, or usability test. State this plainly to judges. |
+| P1 call log, consent, access control | API/event and consent flows exist; staging voice was exercised | Call log stores events, not audio/transcripts. Confirm final consent wording and actual Lyzr retention settings before claiming audio is not recorded. |
+| P1 quality and photo evaluation | Manual leader sample capture works | Automated image analysis and a real photo evaluation set are not implemented. Do not claim AI defect detection. |
+| P1 Excel/PDF reports | Owner generated and reconciled exports | QR-to-ledger behavior and a fresh full-order export are not confirmed. |
+| P1 evaluation tables | Recovery table has unit/live statuses | The 30-case Voice Agent matrix remains `NOT_RUN`; do not infer full evaluation from smoke tests. RA-12–RA-19 remain unit-only. |
+| P1 buyer link | Buyer portal/read view exists | Sample approval and delivery confirmation remain mock-only. |
+| P2/stretch | Not required for the core demo | Outbound calls, extra languages, animations, printed/WhatsApp leave-behind are not confirmed. |
+
+## Remaining work, in priority order
+
+1. **Review the Today recovery card update in the browser.** It now shows the current risk, each calculated option, the agent-ranked recommendation, and an optional buyer message draft. The change is in the `Devansh` branch; confirm the layout with a proposal card before presenting it.
+2. **Run an honest judge rehearsal.** Start from a known demo state, show one complete happy path, keep a Studio voice call and recorded fallback ready, and capture one clean end-to-end recording if available. Do not reset the current data until evidence is saved.
+3. **Resolve external voice requirements:** check the rubric for Pipeline mode, phone number and DTMF. If unavailable, document those as limitations and show Studio/ spoken-digit fallback. Never call Studio a live phone call.
+4. **Complete or disclose evaluation gaps:** fill only voice cases actually tested with sanitized trace references; RA-12–RA-19 need controlled validator tests if a suitable evaluation harness is added, otherwise retain `NOT_RUN` live.
+5. **Keep field and quality claims honest:** secondary sources are rationale only; image review is human-entered; no real participant quote or automated photo evaluation exists.
+6. **Confirm release deployment:** the latest backend commit must be on the branch Render actually deploys and the resulting service checked. A push to `Devansh` alone does not prove deployment. The static leader dashboard is currently run locally; no hosted dashboard deployment was found in the repository.
+
+## Presentation materials
+
+A secondary-research slide and demo run guidance exist in Markdown. No finished slide deck or fallback demo video was found in the repository. If those files are stored elsewhere, bring them to the final rehearsal; otherwise they remain deliverables.
+
+## Safe claims for judges
+
+- "AI proposes and speaks; deterministic code calculates; a leader or group approves."
+- The Recovery Agent ranks backend-simulated choices and keeps traces; it cannot approve or execute them.
+- The voice workflow has been exercised in Lyzr Studio with staging tools; real inbound telephony is not confirmed.
+- This is a workflow prototype using demo data. It does not move money, automate garment defect judgment, or have local SHG field validation.
 
 ## Suggested demo sequence
 
-Show the order quote and costing, explain the cash-flow gap, vote and lock rules, approve team allocation, review a Today item, show a Recovery Agent proposal and leader decision, draft and approve settlement, verify ledger integrity, and open the PDF/Excel exports. State clearly that data is demo data and list the limits above.
+Show quote and loss warning, cash-flow gap, rules vote/lock, team allocation, a pending Today decision, a Recovery Agent proposal plus leader choice, settlement/group approval, ledger verification, and the exported report. Then show a Studio voice call and the member's leader-reviewed record. Use only data and features that are available in the demo environment.

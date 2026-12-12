@@ -1028,7 +1028,9 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
             "status": proposal.status, "source": proposal.agent,
             "evidence": {"stage": proposal_data.get("stage"),
                          "shortfall": proposal_data.get("current_shortfall"),
-                         "options": options},
+                         "options": options,
+                         "recommended": proposal_data.get("recommended"),
+                         "buyer_message_draft": proposal_data.get("buyer_message_draft")},
             "actions": actions,
         })
 

@@ -33,6 +33,13 @@ The buyer portal runs from the root Next.js app. Mock mode is the default. To en
 
 Set `LYZR_API_KEY` and `LYZR_AGENT_ID` in the backend environment to enable `POST /api/orders/{order_id}/recovery/agent-propose`. The backend validates proposed numbers against its own calculations and only creates a proposal for leader review; it does not approve actions automatically. The evaluation record is `docs/recovery-agent-evaluation.csv`.
 
+## Where agentic AI is used
+
+- **Voice Agent:** configured in Lyzr Studio, outside this repository. It uses the FastAPI tools to record consent, verify a member, read prepared API messages, and submit confirmed member actions. The API enforces member sessions and role checks.
+- **Recovery Agent:** invoked server-side by the FastAPI recovery-proposal route. Python calculates the shortfall and simulates feasible options first. Lyzr ranks and explains those supplied results; the backend validates the response, records attempts, and returns a proposal for a leader to approve. The agent has no approval/write tool.
+
+The AI does not calculate prices, risk, or payouts. The dashboard does not call an LLM directly. The full judge-facing status and limitations are in `docs/prototype-closeout-status.md`.
+
 ## Deployment notes
 
 Render configuration is in `render.yaml`. Confirm that its SQLite database is on a persistent disk before relying on data across deploys, and replace the placeholder CORS origin with the dashboard's exact origin. Before non-demo use, replace demo PINs, restrict admin routes, add backups, and move to managed Postgres for durable or multi-instance hosting.

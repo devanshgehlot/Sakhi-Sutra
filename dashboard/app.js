@@ -426,11 +426,55 @@ function allocationView() {
 
 /* ---------- today queue ---------- */
 
+function todayEvidence(item) {
+  const evidence = item.evidence || {};
+  if (item.kind === "recovery_proposal") {
+    const current = evidence.shortfall || {};
+    const currentFacts = [
+      current.done !== undefined ? `${esc(current.done)} pieces approved` : null,
+      current.projected_finish !== undefined && current.stage_qty !== undefined
+        ? `projected ${esc(current.projected_finish)} of ${esc(current.stage_qty)} pieces` : null,
+      current.shortfall !== undefined ? `${esc(current.shortfall)} pieces short` : null,
+      current.risk_band ? `${esc(current.risk_band)} risk` : null,
+    ].filter(Boolean).join(" | ");
+    const recommended = evidence.recommended;
+    const options = Object.entries(evidence.options || {}).map(([name, option]) => {
+      const adjustments = [];
+      if (option.extra_days !== undefined) adjustments.push(`${esc(option.extra_days)} extra days`);
+      if (option.extra_hours_per_member !== undefined) {
+        adjustments.push(`${esc(option.extra_hours_per_member)} extra hours per member`);
+      }
+      const affectedMembers = Array.isArray(option.who_is_affected) ? option.who_is_affected : [];
+      const affected = affectedMembers.length
+        ? `Affected members: ${affectedMembers.map(esc).join(", ")}` : "";
+      const isRecommended = name === recommended;
+      return `<div class="recovery-option${isRecommended ? " recommended" : ""}">
+        <strong>${esc(name.replace(/_/g, " "))}${isRecommended ? " | Agent recommendation" : ""}</strong>
+        <span>Projected finish: ${esc(option.projected_finish)} pieces</span>
+        <span>Shortfall: ${esc(option.shortfall)} pieces | ${esc(option.risk_band)} risk</span>
+        ${adjustments.length ? `<span>${adjustments.join(" | ")}</span>` : ""}
+        ${affected ? `<span>${affected}</span>` : ""}
+        ${option.explanation ? `<span class="muted">${esc(option.explanation)}</span>` : ""}
+      </div>`;
+    }).join("");
+    return `<div class="recovery-evidence">
+      ${current.stage ? `<strong>${esc(current.stage)} current outlook</strong>` : ""}
+      ${currentFacts ? `<div>${currentFacts}</div>` : ""}
+      ${options ? `<div class="recovery-options">${options}</div>` : ""}
+      ${evidence.buyer_message_draft ? `<div class="recovery-message"><strong>Buyer message draft</strong><div>${esc(evidence.buyer_message_draft)}</div></div>` : ""}
+    </div>`;
+  }
+  return Object.entries(evidence)
+    .map(([key, value]) => {
+      const formatted = Array.isArray(value) ? value.map(pretty).join(", ") : pretty(value);
+      return `${esc(key.replace(/_/g, " "))}: ${esc(formatted)}`;
+    }).join(" · ");
+}
+
 async function todayView() {
   const queue = await api("GET", `/api/orders/${S.orderId}/today?limit=5`);
   const items = queue.items.map((item) => {
-    const evidence = Object.entries(item.evidence || {})
-      .map(([k, v]) => `${esc(k)}: ${esc(pretty(v))}`).join(" · ");
+    const evidence = todayEvidence(item);
     const actions = (item.actions || []).map((a) => `
       <button class="small-btn ${a.id === "approve" ? "primary" : ""}" data-action="act"
         data-method="${esc(a.method)}" data-path="${esc(a.path)}"
