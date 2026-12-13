@@ -1194,13 +1194,16 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
     for row in db.query(Attendance).filter(
             Attendance.team_id.in_(team_ids), Attendance.status == "provisional").all():
         team = team_by_id[row.team_id]
+        member = db.get(Member, row.member_id)
         items.append({
             "id": f"attendance:{row.id}", "kind": "attendance_confirmation",
             "priority": "high" if (row.flags or {}).get("messages") else "normal",
             "title": "Confirm reported hours", "summary": "Review hours before they enter settlement.",
             "order_id": order_id, "team_id": row.team_id, "stage": team.stage,
             "status": row.status, "source": row.source, "day": row.day,
-            "evidence": {"member_id": row.member_id, "hours_hundredths": row.hours,
+            "evidence": {"member_id": row.member_id,
+                         "member_name": member.name if member else None,
+                         "hours_hundredths": row.hours,
                          "flags": (row.flags or {}).get("messages", [])},
             "actions": [
                 {"id": "approve", "label": "Approve", "method": "PATCH",
@@ -1213,6 +1216,7 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
     for row in db.query(TeamEntry).filter(
             TeamEntry.team_id.in_(team_ids), TeamEntry.status == "provisional").all():
         team = team_by_id[row.team_id]
+        member = db.get(Member, row.reported_by)
         items.append({
             "id": f"team_entry:{row.id}", "kind": "team_count_confirmation",
             "priority": "high" if (row.flags or {}).get("messages") else "normal",
@@ -1220,6 +1224,8 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
             "order_id": order_id, "team_id": row.team_id, "stage": team.stage,
             "status": row.status, "source": row.source, "day": row.day,
             "evidence": {"qty": row.qty, "reported_by": row.reported_by,
+                         "member_id": row.reported_by,
+                         "member_name": member.name if member else None,
                          "photo_url": row.photo_url, "flags": (row.flags or {}).get("messages", [])},
             "actions": [
                 {"id": "approve", "label": "Approve", "method": "PATCH",

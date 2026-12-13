@@ -45,7 +45,7 @@ function rs(amount) {
 }
 
 function hours(hundredths) {
-  return (Number(hundredths) / 100).toFixed(2) + " h";
+  return (Number(hundredths) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + " hours";
 }
 
 function toast(message, isError = false) {
@@ -97,6 +97,9 @@ async function api(method, path, body, options = {}) {
     }
     const err = new Error(detail);
     err.status = res.status;
+    // A member PIN/voice-session 401 is expected to be scoped to the member
+    // flow. It must never invalidate the separately authenticated leader.
+    err.authContext = options.voice ? "voice" : (S.session ? "leader" : "none");
     throw err;
   }
   return data;
@@ -107,7 +110,7 @@ async function run(label, fn) {
     const result = await fn();
     return result;
   } catch (err) {
-    if (err.status === 401 && S.view !== "connect") {
+    if (err.status === 401 && err.authContext === "leader" && S.view !== "connect") {
       S.session = "";
       S.orders = [];
       S.orderId = "";
@@ -478,6 +481,31 @@ function allocationView() {
 
 function todayEvidence(item) {
   const evidence = item.evidence || {};
+  if (item.kind === "attendance_confirmation") {
+    const member = evidence.member_name
+      ? `${esc(evidence.member_name)} <span class="muted">(${esc(evidence.member_id)})</span>`
+      : esc(evidence.member_id || "Member");
+    const amount = evidence.hours_hundredths !== undefined
+      ? hours(evidence.hours_hundredths) : "Hours unavailable";
+    const flags = Array.isArray(evidence.flags) && evidence.flags.length
+      ? `<p class="hours-flags">${evidence.flags.map(esc).join(" · ")}</p>` : "";
+    return `<div class="request-evidence attendance-evidence">
+      <strong class="request-amount">${esc(amount)}</strong>
+      <span>Reported by ${member}</span>
+      <span>${esc(item.stage || "Stage")} · Day ${esc(item.day ?? "?")}</span>
+      ${flags}
+    </div>`;
+  }
+  if (item.kind === "team_count_confirmation") {
+    const member = evidence.member_name
+      ? `${esc(evidence.member_name)} (${esc(evidence.member_id)})`
+      : esc(evidence.reported_by || evidence.member_id || "Member");
+    return `<div class="request-evidence">
+      <strong class="request-amount">${esc(evidence.qty ?? "?")} pieces</strong>
+      <span>Reported by ${member}</span>
+      <span>${esc(item.stage || "Stage")} · Day ${esc(item.day ?? "?")}</span>
+    </div>`;
+  }
   if (item.kind === "callback_request") {
     const member = evidence.member_name
       ? `${esc(evidence.member_name)} (${esc(evidence.member_id)})`
@@ -553,13 +581,15 @@ async function todayView() {
 
 async function disputesView() {
   const result = await api("GET", `/api/disputes?order_id=${encodeURIComponent(S.orderId)}`);
-  const disputes = result.disputes || [];
+  const disputes = [...(result.disputes || [])].sort((a, b) =>
+    Number(a.status !== "open") - Number(b.status !== "open"));
+  const openCount = disputes.filter((item) => item.status === "open").length;
   return `<h1>Disputes</h1>
-    <p class="lead">Review concerns raised by members. Mark a dispute resolved only after recording the outcome with the member.</p>
-    ${disputes.length ? disputes.map((item) => `<article class="card dispute-card">
-      <div class="row spread"><h2>${esc(item.member_name || item.member_id || "Member dispute")}</h2><span class="badge ${item.status === "open" ? "urgent" : "ok"}">${esc(item.status)}</span></div>
-      <p>${esc(item.description || "No explanation was included.")}</p>
-      <p class="muted small">Order ${esc(item.order_id)}${item.payout_line_id ? ` · payout line ${esc(item.payout_line_id)}` : ""}</p>
+    <p class="lead">${openCount} open · ${disputes.length - openCount} resolved. Review the member’s concern and record the outcome before resolving it.</p>
+    ${disputes.length ? disputes.map((item) => `<article class="card dispute-card${item.status === "open" ? " dispute-open" : ""}">
+      <div class="row spread"><div><p class="eyebrow">Member dispute · <code>${esc(item.id)}</code></p><h2>${esc(item.member_name || "Member")}</h2><p class="muted small">Member ID: <code>${esc(item.member_id || "unavailable")}</code></p></div><span class="badge ${item.status === "open" ? "urgent" : "ok"}">${esc(item.status)}</span></div>
+      <div class="dispute-concern"><strong>Member’s concern</strong><p>${esc(item.description || "No explanation was included. Follow up with the member to understand the concern before resolving it.")}</p></div>
+      <p class="muted small">Order <code>${esc(item.order_id)}</code>${item.payout_line_id ? ` · payout line <code>${esc(item.payout_line_id)}</code>` : " · No payout line attached"}</p>
       ${item.status === "open" ? `<button class="primary" data-action="resolve-dispute" data-id="${esc(item.id)}" data-payout="${item.payout_line_id ? "true" : "false"}" type="button">Mark resolved</button>` : `<p class="muted small">Resolved. ${item.payout_line_id ? "The related payout remains paused and must be reviewed in Settlement." : ""}</p>`}
     </article>`).join("") : `<div class="card muted">No disputes have been reported for this order.</div>`}`;
 }

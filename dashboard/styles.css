@@ -153,6 +153,14 @@ button.small-btn { padding: 4px 10px; font-size: 13px; }
 .queue-item .title { font-weight: 600; }
 .queue-item .actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .evidence { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.request-evidence { display: flex; align-items: baseline; gap: 8px 16px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.request-evidence .request-amount { font-size: 18px; font-variant-numeric: tabular-nums; }
+.request-evidence > span { color: var(--muted); }
+.request-evidence .hours-flags { flex-basis: 100%; margin: 0; color: var(--warn); }
+.eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.dispute-card.dispute-open { border-left: 4px solid var(--danger); }
+.dispute-card .dispute-concern { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.dispute-card .dispute-concern p { margin: 6px 0 0; white-space: pre-wrap; }
 .recovery-evidence { margin-top: 8px; }
 .recovery-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
 .recovery-option { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
