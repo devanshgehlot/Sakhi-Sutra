@@ -8,8 +8,8 @@
 |---|---|---|
 | Python suite: `py -m unittest discover -s tests -q` | **201 passed, 0 failed** | Reported run in the integrated workspace on 12 Dec 2026. Python emitted ResourceWarning/DeprecationWarning messages, but the suite completed successfully. |
 | Voice template validator: `py phone-experience\\template_validator.py` | **Voice templates: OK** | Reported run in the integrated workspace on 12 Dec 2026. |
-| Buyer portal tests: `npm test` | **2 passed, 0 failed** | Owner ran with portable Node.js 22.23.2 under `.tools`. |
-| Buyer portal production build: `npm run build` | **Succeeded** | Owner ran Next.js 15.5.29 build; listed routes compiled. |
+| Buyer portal tests: `npm test` | **2 passed, 0 failed before the current buyer milestone integration** | Owner ran with portable Node.js 22.23.2 under `.tools`; the new persistent buyer action path has not yet been verified. |
+| Buyer portal production build: `npm run build` | **Succeeded before the current buyer milestone integration** | Owner ran Next.js 15.5.29 build; rebuild after deploying the latest commit. |
 
 ## Manual prototype checks reported by owner
 
@@ -21,16 +21,16 @@
 
 ## Current change verification
 
-- Worker PWA production build: succeeded on 13 Dec 2026; Next.js generated `/worker` and both session broker routes.
-- Focused dashboard API checks: 6 passed, including the callback item appearing in Today and the leader-only completion action.
-- `git diff --check`: passed. The app has not yet been deployed to Render or installed/tested on a physical phone.
+- Worker PWA production build: succeeded on 13 Dec 2026; Next.js generated `/worker` and both session broker routes. The owner later reported the worker app deployed and tested on a phone; this was not independently reproduced in this report.
+- Focused dashboard API checks: 6 passed in a previous code state, including the callback item appearing in Today and the leader-only completion action. They were not rerun for the buyer milestone changes.
+- `git diff --check`: passed for the current buyer integration. Automated test suites were not rerun for that change.
 
 ## Not verified / remaining limits
 
 - The 30-case voice evaluation matrix is still `NOT_RUN` unless updated with actual run evidence.
-- Realtime vs Pipeline mode must be resolved against the project rubric; the shared builder screenshot showed Realtime selected while the handoff requests Pipeline.
+- Realtime mode is the selected conversational phone experience. Pipeline mode was deferred by the owner and is not included in the current prototype scope.
 - No inbound telephone call or keypad/DTMF test is confirmed. No Hindi/Kannada native-speaker validation or automated image-quality evaluation is confirmed.
 - No participant interviews or usability sessions were conducted. Published research is design rationale, not local field validation.
-- Buyer sample approval and delivery remain mock actions; no real money movement occurs.
+- Buyer sample approval and delivery are connected to backend persistence in code, but Render configuration and staging verification remain. No real money movement occurs.
 
 See `docs/prototype-closeout-status.md` for the current demo sequence and project limits. User-provided screenshots and exports are retained separately in the local `Evidence/` folder and are intentionally not included in this repository commit.
