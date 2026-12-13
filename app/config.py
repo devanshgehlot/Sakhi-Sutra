@@ -10,6 +10,8 @@ class Settings(BaseSettings):
                               validation_alias=AliasChoices("SAKHI_CORS_ORIGINS", "CORS_ORIGINS"))
     public_base_url: str = Field(default="https://sakhi-sutra-api.onrender.com",
                                  validation_alias="SAKHI_PUBLIC_BASE_URL")
+    leader_username: str | None = Field(default=None, validation_alias="SAKHI_LEADER_USERNAME")
+    leader_password: str | None = Field(default=None, validation_alias="SAKHI_LEADER_PASSWORD")
     voice_session_minutes: int = 30
     lyzr_api_key: str | None = Field(default=None, validation_alias="LYZR_API_KEY")
     lyzr_agent_id: str | None = Field(default=None, validation_alias="LYZR_AGENT_ID")

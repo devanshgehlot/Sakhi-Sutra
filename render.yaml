@@ -7,6 +7,10 @@ services:
     envVars:
       - key: SAKHI_API_KEY
         generateValue: true
+      - key: SAKHI_LEADER_USERNAME
+        sync: false
+      - key: SAKHI_LEADER_PASSWORD
+        sync: false
       - key: DATABASE_URL
         value: sqlite:///./sakhi_sutra.db
       - key: CORS_ORIGINS

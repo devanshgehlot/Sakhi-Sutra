@@ -1,5 +1,5 @@
 # Public static hosting for the leader dashboard.
-# The dashboard asks its operator to enter the API key; no key is bundled here.
+# The dashboard uses a short-lived signed leader session; no service API key is bundled here.
 services:
   - type: web
     name: sakhi-sutra-leader-dashboard

@@ -2,6 +2,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import os
+import secrets
 import tempfile
 from typing import Any
 from uuid import uuid4
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.database import get_db
+from app.config import settings
 from app.dependencies import require_api_key, require_identity, require_roles
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
@@ -26,7 +28,7 @@ from app.engines.settlement import apportion, split_stage_pool
 from app.engines.risk import simulate_option as calculate_recovery_option
 from app.risk_context import load_team_risk_context
 from app.seed import reset_seed
-from app.routers.voice_security import issue_session
+from app.routers.voice_security import hash_pin, issue_session
 from app.routers.voice_security import read_session_claims
 from app.routers.agent_tools import SimulateOptionRequest, get_shortfall, simulate_option
 from app.lyzr_client import call_recovery_agent, recovery_agent_ready
@@ -55,6 +57,11 @@ class CashflowPayload(BaseModel):
     custom_payments: list[dict[str, Any]] = Field(default_factory=list)
     material_purchases: list[dict[str, Any]] = Field(default_factory=list)
     wage_runs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DashboardLogin(BaseModel):
+    username: str
+    password: str
 
 
 class TeamEntryPayload(BaseModel):
@@ -102,6 +109,17 @@ class TodayQueueResponse(BaseModel):
 def leader_session():
     return {"session_token": issue_session("leader", "leader"), "role": "leader",
             "expires_in_minutes": 30}
+
+
+@router.post("/auth/dashboard-leader")
+def dashboard_leader_session(payload: DashboardLogin):
+    if not settings.leader_username or not settings.leader_password:
+        raise HTTPException(503, detail="Leader dashboard credentials are not configured on this service")
+    if not (secrets.compare_digest(payload.username, settings.leader_username)
+            and secrets.compare_digest(payload.password, settings.leader_password)):
+        raise HTTPException(401, detail="Incorrect leader username or password")
+    return {"session_token": issue_session("leader", "leader"), "role": "leader",
+            "expires_in_minutes": settings.voice_session_minutes}
 
 
 @router.post("/auth/buyer")
@@ -236,6 +254,107 @@ def create_order(payload: OrderCreate, db: Session = Depends(get_db),
             "costing": costing, "stub": False}
 
 
+@router.get("/orders")
+def list_orders(db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
+    orders = db.query(Order).order_by(Order.id).all()
+    return {"orders": [{"id": row.id, "buyer": row.buyer, "item": row.item,
+        "qty": row.qty, "current_day": row.current_day, "deadline_day": row.deadline_day,
+        "status": row.status} for row in orders], "count": len(orders), "stub": False}
+
+
+@router.get("/orders/{order_id}/teams")
+def list_order_teams(order_id: str, db: Session = Depends(get_db),
+                     identity: dict = Depends(require_roles("leader"))):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    teams = db.query(Team).filter_by(order_id=order_id).order_by(Team.stage).all()
+    return {"teams": [{"id": team.id, "stage": team.stage} for team in teams], "stub": False}
+
+
+def _new_member_pin() -> str:
+    return f"{secrets.randbelow(900000) + 100000:06d}"
+
+
+@router.get("/members")
+def list_order_members(order_id: str, db: Session = Depends(get_db),
+                       identity: dict = Depends(require_roles("leader"))):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    rows = db.query(TeamMember, Team, Member).join(Team, TeamMember.team_id == Team.id) \
+        .join(Member, TeamMember.member_id == Member.id).filter(Team.order_id == order_id) \
+        .order_by(Member.name, Team.stage).all()
+    members = {}
+    for assignment, team, member in rows:
+        item = members.setdefault(member.id, {"id": member.id, "name": member.name,
+            "role": member.role, "pin_locked": member.pin_locked,
+            "pin_failures": member.pin_failures, "teams": []})
+        item["teams"].append({"team_id": team.id, "stage": team.stage,
+            "from_day": assignment.from_day, "to_day": assignment.to_day})
+    return {"members": list(members.values()), "count": len(members), "stub": False}
+
+
+@router.post("/members")
+def create_order_member(payload: GenericPayload, db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
+    data = payload.data
+    order = db.get(Order, data.get("order_id"))
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    name = str(data.get("name", "")).strip()
+    team = db.get(Team, data.get("team_id"))
+    if not name:
+        raise HTTPException(422, detail="data.name is required")
+    if not team or team.order_id != order.id:
+        raise HTTPException(422, detail="data.team_id must be a team in the selected order")
+    member_id = str(data.get("member_id") or f"member-{uuid4().hex[:12]}").strip()
+    if not member_id or db.get(Member, member_id):
+        raise HTTPException(409, detail="That member ID already exists or is invalid")
+    pin = _new_member_pin()
+    member = Member(id=member_id, name=name, pin_hash=hash_pin(pin), language="en", role="member",
+        consent_voice=False, pin_failures=0, pin_locked=False)
+    db.add(member)
+    start_day = max(1, order.current_day + 1)
+    db.add(TeamMember(member_id=member_id, team_id=team.id, role="member",
+        from_day=start_day, to_day=order.deadline_day, is_helper=False))
+    db.add(MemberSkill(member_id=member_id, stage=team.stage, skill_level=1, defect_rate=0))
+    db.add(Event(type="member_created", order_id=order.id,
+        payload={"member_id": member_id, "team_id": team.id, "actor": identity.get("sub")}))
+    append_ledger(db, "member_created", {"member_id": member_id, "team_id": team.id,
+        "order_id": order.id, "actor": identity.get("sub")})
+    db.commit()
+    return {"id": member_id, "name": name, "team_id": team.id, "stage": team.stage,
+        "pin": pin, "pin_display_once": True, "stub": False}
+
+
+@router.post("/members/{member_id}/pin/reset")
+def reset_member_pin(member_id: str, db: Session = Depends(get_db),
+                     identity: dict = Depends(require_roles("leader"))):
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404, detail="Member not found")
+    pin = _new_member_pin()
+    member.pin_hash = hash_pin(pin)
+    member.pin_failures = 0
+    member.pin_locked = False
+    append_ledger(db, "member_pin_reset", {"member_id": member_id, "actor": identity.get("sub")})
+    db.commit()
+    return {"member_id": member_id, "pin": pin, "pin_display_once": True,
+        "pin_locked": False, "stub": False}
+
+
+@router.post("/members/{member_id}/pin/unlock")
+def unlock_member_pin(member_id: str, db: Session = Depends(get_db),
+                      identity: dict = Depends(require_roles("leader"))):
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404, detail="Member not found")
+    member.pin_failures = 0
+    member.pin_locked = False
+    append_ledger(db, "member_pin_unlocked", {"member_id": member_id, "actor": identity.get("sub")})
+    db.commit()
+    return {"member_id": member_id, "pin_locked": False, "pin_failures": 0, "stub": False}
+
+
 @router.get("/orders/{order_id}")
 def get_order(order_id: str, db: Session = Depends(get_db),
               identity: dict = Depends(require_identity)):
@@ -290,9 +409,14 @@ def cashflow(order_id: str, terms: str = "A", db: Session = Depends(get_db),
     if not order:
         raise HTTPException(404, detail="Order not found")
     costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    price = (order.offer if order.status == "accepted" and order.offer is not None
+             else order.quote or costing["floor_price"])
     try:
-        return plan_cashflow(qty=order.qty, materials_unit=order.materials_unit,
-                             quote=order.quote or costing["floor_price"], terms=terms)
+        result = plan_cashflow(qty=order.qty, materials_unit=order.materials_unit,
+                               quote=price, terms=terms)
+        result["unit_price"] = price
+        result["price_basis"] = "accepted_buyer_offer" if order.status == "accepted" else "group_quote"
+        return result
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
 
@@ -304,18 +428,33 @@ def custom_cashflow(order_id: str, payload: CashflowPayload, db: Session = Depen
     if not order:
         raise HTTPException(404, detail="Order not found")
     costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
+    price = (order.offer if order.status == "accepted" and order.offer is not None
+             else order.quote or costing["floor_price"])
     try:
-        return plan_cashflow(
+        result = plan_cashflow(
             qty=order.qty,
             materials_unit=order.materials_unit,
-            quote=order.quote or costing["floor_price"],
+            quote=price,
             terms=payload.terms,
             custom_payments=payload.custom_payments,
             material_purchases=payload.material_purchases or None,
             wage_runs=payload.wage_runs or None,
         )
+        result["unit_price"] = price
+        result["price_basis"] = "accepted_buyer_offer" if order.status == "accepted" else "group_quote"
+        return result
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.get("/orders/{order_id}/rules")
+def get_rules(order_id: str, db: Session = Depends(get_db),
+              identity: dict = Depends(require_roles("leader"))):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    current = db.get(Rule, order_id)
+    return {"order_id": order_id, "rules": current.data if current else None,
+            "locked": bool(current and current.locked_at), "stub": False}
 
 
 @router.put("/orders/{order_id}/rules")
@@ -450,12 +589,12 @@ def accept_offer(order_id: str, payload: GenericPayload, db: Session = Depends(g
         raise HTTPException(409, detail="Below-floor offer requires a passed price_override vote")
     order.offer = offer_rupees
     order.materials_unit = materials_unit
-    order.quote = offer_rupees
     order.status = "accepted"
     append_ledger(db, "offer_accepted", {"order_id": order_id, "offer": offer_rupees,
                                          "vote_id": vote.id if vote else None})
     db.commit()
-    return {"order_id": order_id, "accepted_quote": order.quote, "status": order.status,
+    return {"order_id": order_id, "accepted_quote": offer_rupees, "group_quote": order.quote,
+            "status": order.status,
             "vote_id": vote.id if vote else None}
 
 
@@ -1132,18 +1271,6 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
             "actions": [],
         })
 
-    for dispute_row in db.query(Dispute).filter_by(order_id=order_id, status="open").all():
-        items.append({
-            "id": f"dispute:{dispute_row.id}", "kind": "payout_dispute",
-            "priority": "urgent", "title": "Member raised a payout concern",
-            "summary": "Review the member's dispute before settlement proceeds for her line.",
-            "order_id": order_id, "team_id": None, "status": dispute_row.status,
-            "source": "member", "evidence": {"member_id": dispute_row.member_id,
-                "payout_line_id": dispute_row.payout_line_id,
-                "voice_note": dispute_row.voice_note},
-            "actions": [],
-        })
-
     order_member_ids = {row.member_id for row in db.query(TeamMember).join(
         Team, TeamMember.team_id == Team.id).filter(Team.order_id == order_id).all()}
     pending_callbacks = db.query(CallLog).filter(
@@ -1356,6 +1483,42 @@ def dispute(payload: GenericPayload, db: Session = Depends(get_db),
     db.commit()
     return {"id": dispute_id, "status": "open", "payout_line_id": payout_id,
             "member_id": member_id, "stub": False}
+
+
+@router.get("/disputes")
+def list_disputes(order_id: str, status: str | None = None, db: Session = Depends(get_db),
+                  identity: dict = Depends(require_roles("leader"))):
+    if not db.get(Order, order_id):
+        raise HTTPException(404, detail="Order not found")
+    query = db.query(Dispute).filter_by(order_id=order_id)
+    if status in {"open", "resolved"}:
+        query = query.filter_by(status=status)
+    rows = query.order_by(Dispute.id.desc()).all()
+    return {"disputes": [{"id": row.id, "order_id": row.order_id,
+        "member_id": row.member_id,
+        "member_name": db.get(Member, row.member_id).name if row.member_id and db.get(Member, row.member_id) else None,
+        "payout_line_id": row.payout_line_id, "description": row.voice_note,
+        "status": row.status} for row in rows], "count": len(rows), "stub": False}
+
+
+@router.post("/disputes/{dispute_id}/resolve")
+def resolve_dispute(dispute_id: str, db: Session = Depends(get_db),
+                    identity: dict = Depends(require_roles("leader"))):
+    row = db.get(Dispute, dispute_id)
+    if not row:
+        raise HTTPException(404, detail="Dispute not found")
+    if row.status != "open":
+        raise HTTPException(409, detail="This dispute is already resolved")
+    row.status = "resolved"
+    db.add(Event(type="dispute_resolved", order_id=row.order_id,
+        payload={"dispute_id": row.id, "member_id": row.member_id,
+                 "payout_line_id": row.payout_line_id, "actor": identity.get("sub")}))
+    append_ledger(db, "dispute_resolved", {"dispute_id": row.id, "order_id": row.order_id,
+        "member_id": row.member_id, "payout_line_id": row.payout_line_id,
+        "actor": identity.get("sub")})
+    db.commit()
+    return {"id": row.id, "status": row.status,
+        "payout_review_required": bool(row.payout_line_id), "stub": False}
 
 
 @router.post("/orders/{order_id}/settlement/draft")

@@ -8,12 +8,13 @@ const S = {
   base: ["localhost", "127.0.0.1"].includes(location.hostname)
     ? "http://127.0.0.1:8000"
     : "https://sakhi-sutra-api-staging.onrender.com",
-  apiKey: "",
   session: "",          // leader session token (X-Sakhi-Session)
   voiceSession: "",     // member session token from the vote booth (X-Voice-Session)
   voiceConsentToken: "", // short-lived consent token used at member verification
   voiceMember: "",
-  orderId: "order-school-shirts",
+  orderId: "",
+  orders: [],
+  memberCredentialNotice: null,
   view: "connect",
   order: null,
   evaluation: null,
@@ -63,7 +64,7 @@ function pretty(value) {
 }
 
 async function api(method, path, body, options = {}) {
-  const headers = { "X-API-Key": S.apiKey };
+  const headers = {};
   if (options.voice) {
     if (S.voiceSession) headers["X-Voice-Session"] = S.voiceSession;
   } else if (S.session) {
@@ -108,6 +109,8 @@ async function run(label, fn) {
   } catch (err) {
     if (err.status === 401 && S.view !== "connect") {
       S.session = "";
+      S.orders = [];
+      S.orderId = "";
       toast("Your leader session ended. Sign in again.", true);
       go("connect");
     } else {
@@ -126,9 +129,36 @@ function setNav() {
   });
 }
 
+function syncShell() {
+  const signedIn = Boolean(S.session);
+  $(".sidebar").hidden = !signedIn;
+  $("#signed-in-actions").hidden = !signedIn;
+  $("#order-picker-wrap").hidden = !signedIn;
+  $(".layout").classList.toggle("signed-out", !signedIn);
+  $("#order-picker").innerHTML = S.orders.map((order) =>
+    `<option value="${esc(order.id)}" ${order.id === S.orderId ? "selected" : ""}>${esc(order.buyer)} · ${esc(order.item)} (${esc(order.id)})</option>`
+  ).join("");
+  if (signedIn && S.order) {
+    $("#order-summary").textContent = `${S.order.buyer} · ${S.order.item} · ${S.order.qty} pcs · day ${S.order.current_day} of ${S.order.deadline_day} · ${S.order.status}`;
+  } else if (signedIn) {
+    $("#order-summary").textContent = "Choose an order";
+  } else {
+    $("#order-summary").textContent = "Leader sign in";
+  }
+}
+
+async function loadOrders() {
+  const response = await api("GET", "/api/orders");
+  S.orders = response.orders || [];
+  if (!S.orders.length) throw new Error("There are no orders available for this leader account.");
+  if (!S.orders.some((order) => order.id === S.orderId)) S.orderId = S.orders[0].id;
+  S.order = await api("GET", `/api/orders/${encodeURIComponent(S.orderId)}`);
+  syncShell();
+}
+
 async function refreshSummary() {
   const el = $("#order-summary");
-  if (!S.session) { el.textContent = "Not signed in"; return; }
+  if (!S.session) { el.textContent = "Leader sign in"; return; }
   const order = await run("Order", () => api("GET", `/api/orders/${S.orderId}`));
   if (!order) return;
   S.order = order;
@@ -137,11 +167,12 @@ async function refreshSummary() {
 
 async function go(view) {
   if (view !== S.view) S.boothMessage = "";
+  if (view !== "members") S.memberCredentialNotice = null;
   S.view = view;
+  syncShell();
   setNav();
   if (!S.session && view !== "connect") {
     main.innerHTML = connectView();
-    toast("Sign in as leader first.", true);
     return;
   }
   const renderer = VIEWS[view];
@@ -158,24 +189,17 @@ async function go(view) {
 
 function connectView() {
   return `
-  <h1>Connect</h1>
-  <p class="lead">Sign in as the leader. The service key stays in this browser tab's memory only.</p>
-  <div class="card">
-    <div class="row">
-      <label>API base URL<input id="base" value="${esc(S.base)}" autocomplete="off"></label>
-      <label>Service API key<input id="apikey" type="password" value="${esc(S.apiKey)}" autocomplete="off"></label>
-      <label>Order ID<input id="order-id" value="${esc(S.orderId)}" autocomplete="off"></label>
-    </div>
-    <div class="row">
+  <section class="login-wrap">
+    <div class="card login-card">
+      <p class="eyebrow">SAKHI SUTRA · LEADER WORKSPACE</p>
+      <h1>Sign in</h1>
+      <p class="lead">Use your leader account to review member requests and manage orders.</p>
+      <label>Leader username<input id="leader-username" autocomplete="username" required></label>
+      <label>Password<input id="leader-password" type="password" autocomplete="current-password" required></label>
       <button class="primary" data-action="signin" type="button">Sign in as leader</button>
-      <span class="muted small">${S.session ? "Signed in as leader." : "Not signed in."}</span>
+      <p class="muted small">Your organization configures this account. API keys and service URLs are managed by the system.</p>
     </div>
-  </div>
-  <div class="card">
-    <h2>Demo</h2>
-    <p class="muted">Resets the demo order to day 0, clearing all prototype state including the ledger.</p>
-    <button class="danger" data-action="reset" type="button">Reset demo data</button>
-  </div>`;
+  </section>`;
 }
 
 /* ---------- quote ---------- */
@@ -262,10 +286,10 @@ function boothHtml(type) {
     <p class="muted small">Each voter casts with their own PIN. The leader cannot cast for members.</p>
     <p class="small">Open vote <span class="mono">${esc(vote.id)}</span> · ${vote.passed ? '<span class="badge ok">Passed</span>' : '<span class="badge">Open</span>'}</p>
     <p class="small">This helper records your vote and member actions for the work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
-    <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label>
     <div class="row">
       <label>Member ID<input id="booth-member" value="${esc(S.voiceMember)}" placeholder="1"></label>
       <label>PIN<input id="booth-pin" type="password" inputmode="numeric" placeholder="4 digits"></label>
+      <label class="check consent-inline"><input id="booth-consent" type="checkbox"> I agree to continue</label>
       <button data-action="booth-verify" type="button">Verify member</button>
       <button class="small-btn" data-action="booth-decline" type="button">Decline and cancel</button>
     </div>
@@ -331,6 +355,7 @@ async function cashflowView() {
     <div class="tile"><div class="label">Materials gap</div><div class="value">${rs(plan.material_funding_gap)}</div></div>
     <div class="tile"><div class="label">Peak gap (full order)</div><div class="value">${rs(plan.full_order_peak_gap)}</div></div>
   </div>
+  <p class="muted small">Revenue uses ${plan.price_basis === "accepted_buyer_offer" ? "the accepted buyer offer" : "the current group quote"} of ${rs(plan.unit_price)} per piece.</p>
   ${gapBanner}
   <div class="card">${cashflowSvg(plan.balance_series)}</div>
   <div class="card">
@@ -352,9 +377,31 @@ const PRESET_NOTES = {
   strict: "Tightest rework limits; most quality checks.",
 };
 
+function readableRulesHtml(rules) {
+  if (!rules) return `<p class="muted">No rules have been set for this order yet.</p>`;
+  const labels = {
+    rework_preset: "Selected preset", retention_pct: "Payment retention", liability_cap_pct: "Liability cap",
+    liability_level: "Liability assigned to", pay_split: "Wage split", surplus_rule: "Surplus distribution",
+    daily_hours_cap: "Daily hours limit", helper_factor: "Helper credit factor", rework_penalty_pct: "Rework penalty",
+  };
+  const values = Object.entries(labels).filter(([key]) => rules[key] !== undefined)
+    .map(([key, label]) => `<tr><th>${esc(label)}</th><td>${esc(String(rules[key]).replace(/_/g, " "))}${key.endsWith("_pct") ? "%" : ""}</td></tr>`).join("");
+  const policy = rules.material_loss_policy || {};
+  const quorum = rules.quorum || {};
+  const extra = [
+    ...Object.entries(policy).map(([key, value]) => [
+      `Material policy · ${key.replace(/_/g, " ")}`, String(value).replace(/_/g, " ")]),
+    ...(quorum.leader !== undefined ? [["Leader vote required", quorum.leader ? "Yes" : "No"]] : []),
+    ...(quorum.members_min !== undefined ? [["Minimum member votes", quorum.members_min]] : []),
+  ].map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join("");
+  return `<div class="table-wrap"><table class="readable-rules"><tbody>${values}${extra}</tbody></table></div>`;
+}
+
 async function rulesView() {
+  const result = await api("GET", `/api/orders/${encodeURIComponent(S.orderId)}/rules`);
+  S.rules = result.rules;
   const vote = S.votes.rules;
-  const current = S.rules;
+  const current = result.rules;
   return `
   <h1>Rules vote</h1>
   <p class="lead">The group chooses a rules preset by vote. Rules lock before settlement, and the order cannot change them afterwards.</p>
@@ -375,7 +422,7 @@ async function rulesView() {
     </div>
     ${vote.passed ? "" : `<p class="muted small">Apply unlocks once the rules vote passes.</p>`}
   </div>` : ""}
-  ${current ? `<div class="card"><h2>Locked rules</h2><pre class="mono">${esc(JSON.stringify(current, null, 2))}</pre></div>` : ""}
+  <div class="card"><h2>Current order rules</h2>${readableRulesHtml(current)}</div>
   ${boothHtml("rules")}`;
 }
 
@@ -499,9 +546,51 @@ async function todayView() {
     </div>`;
   }).join("");
   return `
-  <h1>Today</h1>
-  <p class="lead">Day ${queue.current_day}. Highest-priority items first, capped at five. ${queue.has_more ? `${queue.total_count - queue.items.length} more after these.` : ""}</p>
+  <h1>Requests inbox</h1>
+  <p class="lead">Review member hours and team counts before they affect settlement, and act on recovery decisions. Day ${queue.current_day}. ${queue.has_more ? `${queue.total_count - queue.items.length} more requests are waiting; refresh after clearing this page.` : ""}</p>
   <div class="card">${items || '<p class="muted">Nothing needs a decision right now.</p>'}</div>`;
+}
+
+async function disputesView() {
+  const result = await api("GET", `/api/disputes?order_id=${encodeURIComponent(S.orderId)}`);
+  const disputes = result.disputes || [];
+  return `<h1>Disputes</h1>
+    <p class="lead">Review concerns raised by members. Mark a dispute resolved only after recording the outcome with the member.</p>
+    ${disputes.length ? disputes.map((item) => `<article class="card dispute-card">
+      <div class="row spread"><h2>${esc(item.member_name || item.member_id || "Member dispute")}</h2><span class="badge ${item.status === "open" ? "urgent" : "ok"}">${esc(item.status)}</span></div>
+      <p>${esc(item.description || "No explanation was included.")}</p>
+      <p class="muted small">Order ${esc(item.order_id)}${item.payout_line_id ? ` · payout line ${esc(item.payout_line_id)}` : ""}</p>
+      ${item.status === "open" ? `<button class="primary" data-action="resolve-dispute" data-id="${esc(item.id)}" data-payout="${item.payout_line_id ? "true" : "false"}" type="button">Mark resolved</button>` : `<p class="muted small">Resolved. ${item.payout_line_id ? "The related payout remains paused and must be reviewed in Settlement." : ""}</p>`}
+    </article>`).join("") : `<div class="card muted">No disputes have been reported for this order.</div>`}`;
+}
+
+async function membersView() {
+  const [memberResult, teamResult] = await Promise.all([
+    api("GET", `/api/members?order_id=${encodeURIComponent(S.orderId)}`),
+    api("GET", `/api/orders/${encodeURIComponent(S.orderId)}/teams`),
+  ]);
+  const teams = teamResult.teams || [];
+  const members = memberResult.members || [];
+  const assigned = (member) => (member.teams || []).map((team) =>
+    `${esc(team.stage)} (${esc(team.team_id)})`).join(", ") || "No current team";
+  const oneTime = S.memberCredentialNotice ? `<div class="banner warn credential-once"><strong>Show these credentials to the member now.</strong> The PIN is displayed only in this page session and will disappear when you leave this screen.
+    <div><strong>Member ID:</strong> <code>${esc(S.memberCredentialNotice.id)}</code> &nbsp; <strong>PIN:</strong> <code>${esc(S.memberCredentialNotice.pin)}</code></div>
+    <button class="small-btn" data-action="dismiss-member-credentials" type="button">I have recorded these securely</button></div>` : "";
+  return `<h1>Members &amp; PINs</h1>
+    <p class="lead">Create a member account for this order, or help a member who is locked out. Share a new PIN privately with that member.</p>
+    ${oneTime}
+    <div class="card"><h2>Add a member</h2><div class="row">
+      <label>Member name<input id="new-member-name" autocomplete="off" required></label>
+      <label>Member ID (optional)<input id="new-member-id" autocomplete="off" placeholder="Generated if left blank"></label>
+      <label>Assign team<select id="new-member-team">${teams.map((team) => `<option value="${esc(team.id)}">${esc(team.stage)} · ${esc(team.id)}</option>`).join("")}</select></label>
+    </div><button class="primary" data-action="create-member" type="button" ${teams.length ? "" : "disabled"}>Create member and generate PIN</button></div>
+    <div class="card"><h2>Current members (${members.length})</h2>
+      ${members.length ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Member ID</th><th>Assigned team</th><th>PIN status</th><th>Leader actions</th></tr></thead><tbody>
+        ${members.map((member) => `<tr><td>${esc(member.name)}</td><td><code>${esc(member.id)}</code></td><td>${assigned(member)}</td>
+          <td>${member.pin_locked ? '<span class="badge urgent">Locked</span>' : '<span class="badge ok">Active</span>'}${member.pin_failures ? ` · ${esc(member.pin_failures)} failed attempts` : ""}</td>
+          <td class="member-actions">${member.pin_locked ? `<button class="small-btn primary" data-action="unlock-member" data-id="${esc(member.id)}" type="button">Unlock</button>` : ""}
+            <button class="small-btn" data-action="reset-member-pin" data-id="${esc(member.id)}" type="button">Reset PIN</button></td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="muted">No members are assigned to this order yet.</p>`}</div>`;
 }
 
 async function qualityView() {
@@ -713,12 +802,11 @@ const VIEWS = {
   rules: rulesView,
   allocation: async () => allocationView(),
   today: todayView,
+  disputes: disputesView,
+  members: membersView,
   quality: qualityView,
-  recovery: recoveryView,
   calls: callsView,
-  voice: voiceView,
   health: healthView,
-  fairness: fairnessView,
   settlement: settlementView,
 };
 
@@ -742,31 +830,65 @@ async function refreshVote(type) {
 }
 
 const handlers = {
-  async "voice-connect-settings"() {
+  async signin() {
+    const username = $("#leader-username").value.trim();
+    const password = $("#leader-password").value;
+    if (!username || !password) { toast("Enter your leader username and password.", true); return; }
+    const res = await run("Sign in", () => api("POST", "/api/auth/dashboard-leader", { username, password }));
+    $("#leader-password").value = "";
+    if (res) {
+      S.session = res.session_token;
+      try {
+        await loadOrders();
+        toast("Signed in as leader.");
+        go("today");
+      } catch (err) {
+        S.session = ""; S.orders = []; S.orderId = "";
+        syncShell();
+        toast(`Sign in: ${err.message}`, true);
+      }
+    }
+  },
+  async signout() {
+    S.session = ""; S.orders = []; S.orderId = ""; S.order = null;
+    S.voiceSession = ""; S.voiceConsentToken = ""; S.voiceMember = "";
     go("connect");
   },
 
-  async signin() {
-    S.base = $("#base").value.trim() || S.base;
-    S.apiKey = $("#apikey").value;
-    S.orderId = $("#order-id").value.trim() || S.orderId;
-    const res = await run("Sign in", () => api("POST", "/api/auth/leader"));
-    if (res) {
-      S.session = res.session_token;
-      toast("Signed in as leader.");
-      go(S.orderId === "lyzr-staging-test-order" ? "today" : "quote");
-    }
+  async "create-member"() {
+    const name = $("#new-member-name").value.trim();
+    const memberId = $("#new-member-id").value.trim();
+    const teamId = $("#new-member-team").value;
+    if (!name || !teamId) { toast("Enter the member’s name and choose a team.", true); return; }
+    if (!confirm(`Create a member account for ${name}? A new PIN will be shown once.`)) return;
+    const result = await run("Create member", () => api("POST", "/api/members", {
+      data: { order_id: S.orderId, name, member_id: memberId || undefined, team_id: teamId },
+    }));
+    if (result) { S.memberCredentialNotice = { id: result.id, pin: result.pin }; toast("Member created. Share the displayed PIN privately."); go("members"); }
   },
 
-  async reset() {
-    if (!confirm("Reset all demo data? This clears the ledger too.")) return;
-    const res = await run("Reset", () => api("POST", "/api/admin/reset"));
-    if (res) {
-      S.evaluation = null; S.proposal = null; S.settlement = null; S.rules = null; S.voiceSession = "";
-      S.votes = { price_override: null, rules: null, payout_approval: null };
-      toast("Demo reset to day 0.");
-      go("connect");
-    }
+  async "unlock-member"(el) {
+    if (!confirm(`Unlock member ${el.dataset.id}?`)) return;
+    const result = await run("Unlock member", () => api("POST", `/api/members/${encodeURIComponent(el.dataset.id)}/pin/unlock`, {}));
+    if (result) { toast("Member PIN lockout cleared."); go("members"); }
+  },
+
+  async "reset-member-pin"(el) {
+    if (!confirm(`Generate a new PIN for member ${el.dataset.id}? The current PIN will stop working.`)) return;
+    const result = await run("Reset PIN", () => api("POST", `/api/members/${encodeURIComponent(el.dataset.id)}/pin/reset`, {}));
+    if (result) { S.memberCredentialNotice = { id: result.member_id, pin: result.pin }; toast("New PIN generated. Share it privately."); go("members"); }
+  },
+
+  async "dismiss-member-credentials"() {
+    S.memberCredentialNotice = null;
+    go("members");
+  },
+
+  async "resolve-dispute"(el) {
+    const impact = el.dataset.payout === "true" ? " The related payout line will remain paused for settlement review." : "";
+    if (!confirm(`Mark this dispute resolved after recording the outcome with the member?${impact}`)) return;
+    const result = await run("Resolve dispute", () => api("POST", `/api/disputes/${encodeURIComponent(el.dataset.id)}/resolve`, {}));
+    if (result) { toast(result.payout_review_required ? "Dispute resolved; review the paused payout in Settlement." : "Dispute resolved."); go("disputes"); }
   },
 
   async "evaluate-offer"() {
@@ -987,7 +1109,7 @@ async function exportReport(format) {
   if (!S.session) { toast("Sign in first.", true); return; }
   const res = await run("Export", async () => {
     const r = await fetch(`${S.base.replace(/\/$/, "")}/api/orders/${S.orderId}/report?format=${format}`, {
-      headers: { "X-API-Key": S.apiKey, "X-Sakhi-Session": S.session },
+      headers: { "X-Sakhi-Session": S.session },
     });
     const contentType = r.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
@@ -1021,9 +1143,29 @@ main.addEventListener("click", (event) => {
 document.querySelectorAll("[data-nav]").forEach((btn) => {
   btn.addEventListener("click", () => go(btn.dataset.nav));
 });
+$("#order-picker").addEventListener("change", async (event) => {
+  const nextOrder = event.target.value;
+  if (!nextOrder || nextOrder === S.orderId) return;
+  S.orderId = nextOrder;
+  S.order = null;
+  S.evaluation = null; S.proposal = null; S.settlement = null; S.rules = null;
+  S.memberCredentialNotice = null;
+  S.votes = { price_override: null, rules: null, payout_approval: null };
+  try {
+    S.order = await api("GET", `/api/orders/${encodeURIComponent(S.orderId)}`);
+    syncShell();
+    await go(S.view === "connect" ? "today" : S.view);
+  } catch (err) {
+    toast(`Select order: ${err.message}`, true);
+  }
+});
 $("#btn-refresh").addEventListener("click", () => go(S.view));
 $("#btn-simulate").addEventListener("click", simulateDay);
 $("#btn-export-xlsx").addEventListener("click", () => exportReport("xlsx"));
 $("#btn-export-pdf").addEventListener("click", () => exportReport("pdf"));
+$("#btn-signout").addEventListener("click", () => handlers.signout());
+main.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.id === "leader-password") handlers.signin();
+});
 
-go(S.session ? "quote" : "connect");
+go("connect");
