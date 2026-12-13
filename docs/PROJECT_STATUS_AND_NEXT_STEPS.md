@@ -17,7 +17,7 @@ The architecture follows the handoff's core rule: **AI proposes or speaks; code 
 - `app/`: FastAPI API, SQLAlchemy data model, demo seed, deterministic costing/cash flow/rules/team/risk/settlement engines, role/session checks, voice routes, quality and report endpoints, ledger, and Recovery Agent orchestration.
 - `dashboard/`: static leader dashboard using the API, including Today queue, recovery decisions/traces, settlement, call events, voice preview, ledger, and exports.
 - Root Next.js app: buyer view. Mock mode is the default; sample approval and delivery remain mock-only.
-- `phone-experience/`: voice conversation helpers, PIN/number handling, message templates, and backend contract support. This is not itself a deployed telephony service.
+- `phone-experience/`: voice conversation helpers, PIN/number handling, message templates, and backend contract support. The root Next.js app now also contains an installable `/worker` WebRTC voice PWA; it is not a PSTN telephone service.
 - `quality-check/`: leader-entered quality workflow. No automated image model/evaluation is configured.
 - `exports/`: backend report generation and schema.
 
@@ -31,8 +31,8 @@ The architecture follows the handoff's core rule: **AI proposes or speaks; code 
 
 ## Next actions
 
-1. Review and merge the latest `Devansh` branch changes into the branch that Render actually deploys; verify the live service after deployment.
-2. Review the updated Today recovery card in the browser; it now displays the agent recommendation, option consequences, and extension draft clearly. The change is in the current `Devansh` branch; confirm the layout with a proposal card before presenting it.
-3. Resolve whether Pipeline mode, real telephony, and DTMF are rubric requirements. If unavailable, show the Studio/spoken-digit fallback and state the limitation.
+1. Deploy the pushed worker PWA and configure the Lyzr session broker on the staging API. Follow `docs/worker-voice-pwa.md`; Render uses manual deployment, so verify both services show Live.
+2. Use the phone PWA and laptop dashboard against the same staging API/database. Confirm a phone work submission appears in Today for leader review and its event appears in Call log.
+3. Resolve whether Pipeline mode, a real telephone number, and DTMF are rubric requirements. If unavailable, show the WebRTC/Studio fallback and state the limitation.
 4. Record actual voice evaluation outcomes only when supported by sanitized traces. Keep unrun cases as `NOT_RUN`.
 5. Prepare the final slide deck and fallback recording if they are not already stored outside this repo. Distinguish published secondary research from local interviews, do not claim automated photo inspection or real payment, and use the demo sequence in the closeout checklist.

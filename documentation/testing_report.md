@@ -19,6 +19,12 @@
 - Staging voice: direct API-key authentication passed. Owner reports testing the seven Lyzr voice actions; staging Today queue showed a 4.5-hour entry and a count of 3, both later leader-approved.
 - Recovery Agent: owner ran a live proposal with recorded tool results and validation. A failed first response was followed by a valid retry, and the deadline-extension proposal was approved. CSV statuses RA-01–RA-09 and RA-20 are `PASS_LIVE`, RA-10–RA-11 are `PASS_LIVE_TOOL`; RA-12–RA-19 remain `NOT_RUN` live and `PASS_UNIT`.
 
+## Current change verification
+
+- Worker PWA production build: succeeded on 13 Dec 2026; Next.js generated `/worker` and both session broker routes.
+- Focused dashboard API checks: 6 passed, including the callback item appearing in Today and the leader-only completion action.
+- `git diff --check`: passed. The app has not yet been deployed to Render or installed/tested on a physical phone.
+
 ## Not verified / remaining limits
 
 - The 30-case voice evaluation matrix is still `NOT_RUN` unless updated with actual run evidence.
