@@ -88,7 +88,7 @@ def main() -> int:
                 member.consent_voice = False
                 generated[member_id] = pin
 
-            if member_id == regular_id and not db.query(TeamMember).filter_by(
+            if member_id in {regular_id, earnings_id} and not db.query(TeamMember).filter_by(
                     member_id=member_id, team_id=team_id).first():
                 db.add(TeamMember(member_id=member_id, team_id=team_id, role="member",
                                   from_day=1, to_day=12, is_helper=False))

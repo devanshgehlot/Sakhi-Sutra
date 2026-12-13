@@ -65,8 +65,8 @@ try {
 
 The script is additive and idempotent. It adds clearly synthetic approved hours
 and a synthetic approved payout for a separate earnings test member, plus a
-regular non-lead member and a separate member for the three-attempt lockout
-case. It prints new PINs once. It does not alter the primary member's PIN or
+regular non-lead member, an earnings member assigned to the test team, and a
+separate member for the three-attempt lockout case. It prints new PINs once. It does not alter the primary member's PIN or
 reset any existing staging data. Keep the PINs outside Git and use them only
 with the staging API. The synthetic payout is test data, not a claim about
 actual wages.
