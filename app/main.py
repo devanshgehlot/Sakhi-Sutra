@@ -5,7 +5,7 @@ from fastapi.openapi.utils import get_openapi
 from app.config import settings
 from app.database import Base, engine
 from app import models  # noqa: F401 - registers SQLAlchemy models
-from app.routers import agent_tools, api, voice
+from app.routers import agent_tools, api, voice, voice_agent
 
 Base.metadata.create_all(bind=engine)
 
@@ -15,6 +15,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.include_router(api.router)
 app.include_router(voice.router)
+app.include_router(voice_agent.router)
 app.include_router(agent_tools.router)
 
 

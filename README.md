@@ -6,6 +6,7 @@ Prototype for an SHG order workflow. The repository contains the FastAPI backend
 
 - `app/`: FastAPI service, SQLAlchemy models, order workflows, authenticated voice routes, risk calculations, and optional Lyzr recovery proposals.
 - `dashboard/`: dependency-free leader dashboard. It calls the API directly; the service API key is held in browser memory, so use only for controlled demos.
+- `/worker`: installable phone web app that starts the configured Lyzr Voice Agent through a server-side session broker. Configure and deploy it using `render-worker.yaml` and `docs/worker-voice-pwa.md`.
 - `phone-experience/`, `quality-check/`, `exports/`, `integration/`: Person 4 modules that call or model the backend contract. Field interview materials, photo-evaluation assets, and the sample-data report builder described by the Person 4 branch README were not included in that branch.
 - `docs/`: backend API contract, Recovery Agent instructions, and evaluation results.
 
@@ -21,7 +22,7 @@ Prototype for an SHG order workflow. The repository contains the FastAPI backend
 
 Start the backend with `SAKHI_CORS_ORIGINS` including `http://127.0.0.1:8080`. In another PowerShell window, run `python -m http.server 8080 --bind 127.0.0.1` from `dashboard/`, then open `http://127.0.0.1:8080`.
 
-The dashboard includes a Today queue backed by `GET /api/orders/{order_id}/today?limit=5`. It uses the backend-provided actions for pending attendance, count, and recovery items.
+The dashboard includes a Today queue backed by `GET /api/orders/{order_id}/today?limit=5`. It uses backend-provided actions for pending attendance, count, recovery, and callback items.
 
 ## Person 4 modules
 
@@ -36,6 +37,7 @@ Set `LYZR_API_KEY` and `LYZR_AGENT_ID` in the backend environment to enable `POS
 ## Where agentic AI is used
 
 - **Voice Agent:** configured in Lyzr Studio, outside this repository. It uses the FastAPI tools to record consent, verify a member, read prepared API messages, and submit confirmed member actions. The API enforces member sessions and role checks.
+- **Worker phone path:** `/worker` is a PWA that opens the configured Lyzr Voice Agent over WebRTC. It does not expose the provider key and is not PSTN telephone service. Voice submissions are visible in the leader's Today queue/Call log when both use the same staging API and order.
 - **Recovery Agent:** invoked server-side by the FastAPI recovery-proposal route. Python calculates the shortfall and simulates feasible options first. Lyzr ranks and explains those supplied results; the backend validates the response, records attempts, and returns a proposal for a leader to approve. The agent has no approval/write tool.
 
 The AI does not calculate prices, risk, or payouts. The dashboard does not call an LLM directly. The full judge-facing status and limitations are in `docs/prototype-closeout-status.md`.

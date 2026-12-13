@@ -16,6 +16,13 @@ class Settings(BaseSettings):
     lyzr_user_id: str = Field(default="sakhi-sutra-recovery", validation_alias="LYZR_USER_ID")
     lyzr_api_base_url: str = Field(default="https://agent-prod.studio.lyzr.ai",
                                    validation_alias="LYZR_API_BASE_URL")
+    # Keep the conversational voice agent separate from the Recovery Agent above.
+    lyzr_voice_api_key: str | None = Field(default=None, validation_alias="LYZR_VOICE_API_KEY")
+    lyzr_voice_agent_id: str | None = Field(default=None, validation_alias="LYZR_VOICE_AGENT_ID")
+    lyzr_voice_api_base_url: str = Field(default="https://voice-livekit.studio.lyzr.ai/v1",
+                                         validation_alias="LYZR_VOICE_API_BASE_URL")
+    lyzr_voice_end_signing_secret: str | None = Field(default=None,
+        validation_alias="LYZR_VOICE_END_SIGNING_SECRET")
 
     model_config = SettingsConfigDict(env_prefix="SAKHI_", env_file=".env", extra="ignore")
 

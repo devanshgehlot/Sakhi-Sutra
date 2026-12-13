@@ -162,6 +162,7 @@ function connectView() {
     <div class="row">
       <label>API base URL<input id="base" value="${esc(S.base)}" autocomplete="off"></label>
       <label>Service API key<input id="apikey" type="password" value="${esc(S.apiKey)}" autocomplete="off"></label>
+      <label>Order ID<input id="order-id" value="${esc(S.orderId)}" autocomplete="off"></label>
     </div>
     <div class="row">
       <button class="primary" data-action="signin" type="button">Sign in as leader</button>
@@ -428,6 +429,12 @@ function allocationView() {
 
 function todayEvidence(item) {
   const evidence = item.evidence || {};
+  if (item.kind === "callback_request") {
+    const member = evidence.member_name
+      ? `${esc(evidence.member_name)} (${esc(evidence.member_id)})`
+      : esc(evidence.member_id || "member");
+    return `Requested by ${member}${evidence.requested_at ? ` | ${esc(evidence.requested_at)}` : ""}`;
+  }
   if (item.kind === "recovery_proposal") {
     const current = evidence.shortfall || {};
     const currentFacts = [
@@ -537,7 +544,22 @@ async function callsView() {
 }
 
 function voiceView() {
-  return `<h1>Voice message preview</h1><p class="lead">Authenticate as the member first. The preview uses the backend's current prepared sentence.</p>
+  const voiceApiBase = S.base.replace(/\/$/, "");
+  const sharedVoiceBackend = voiceApiBase.includes("sakhi-sutra-api-staging.onrender.com");
+  const stagingVoiceOrder = S.orderId === "lyzr-staging-test-order";
+  return `<h1>Voice integration</h1><p class="lead">The conversational member agent runs in Lyzr Studio. This dashboard page tests the voice API and shows where its records are reviewed.</p>
+    <div class="card">
+      <h2>Lyzr Voice Agent</h2>
+      <p>The saved voice agent is a separate member-facing experience in Lyzr Studio; it does not open inside the leader dashboard. Run it from your existing Voice Agent’s Playground (or its deployed call channel).</p>
+      <p class="small">For an end-to-end demo, use the same backend for the Lyzr tools and this dashboard. The dashboard is currently connected to <code>${esc(voiceApiBase || "(not set)")}</code>.</p>
+      <p class="small">${sharedVoiceBackend && stagingVoiceOrder
+        ? "The dashboard is pointed at the staging API and its dedicated voice test order. Lyzr-submitted hours and counts should appear in Today for leader review."
+        : sharedVoiceBackend
+          ? `The API is staging, but the selected order is “${esc(S.orderId)}”. Lyzr voice test records use order ID “lyzr-staging-test-order”; set that order ID in Connect to see them.`
+          : "This does not match the staging API used by your Lyzr tools. Lyzr submissions are stored in staging, while this dashboard reads a different backend/database. In Connect, set the API base URL to https://sakhi-sutra-api-staging.onrender.com and the order ID to lyzr-staging-test-order, then sign in with the staging service key."}</p>
+      <button type="button" data-action="voice-connect-settings">Open API connection settings</button>
+    </div>
+    <h2>Voice API test panel</h2><p class="lead">This panel directly tests consent, member verification, and prepared messages. It does not start a Lyzr conversation or record call audio.</p>
     <div class="card"><h2>Member verification</h2>
       <p class="small">This helper records details you choose to share, such as hours or team counts, for your work record. It does not record call audio in this prototype. Your leader can review those details. You can decline or stop at any time.</p>
       <label class="check"><input id="booth-consent" type="checkbox"> I agree to continue to member verification.</label><div class="row">
@@ -708,14 +730,19 @@ async function refreshVote(type) {
 }
 
 const handlers = {
+  async "voice-connect-settings"() {
+    go("connect");
+  },
+
   async signin() {
     S.base = $("#base").value.trim() || S.base;
     S.apiKey = $("#apikey").value;
+    S.orderId = $("#order-id").value.trim() || S.orderId;
     const res = await run("Sign in", () => api("POST", "/api/auth/leader"));
     if (res) {
       S.session = res.session_token;
       toast("Signed in as leader.");
-      go("quote");
+      go(S.orderId === "lyzr-staging-test-order" ? "today" : "quote");
     }
   },
 

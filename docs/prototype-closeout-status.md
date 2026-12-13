@@ -24,9 +24,9 @@
 | P0 hours/count entries, leader confirmation, Simulate Day | Implemented; local and staging writes reported | Staging Today queue showed voice hours/count rows and successful leader approvals. |
 | P0 risk and Recovery Agent | Implemented and live proposal exercised | RA-01–RA-09 and RA-20 `PASS_LIVE`; RA-10–RA-11 `PASS_LIVE_TOOL`; RA-12–RA-19 `NOT_RUN` live, `PASS_UNIT`. A live invalid-schema response was retried successfully; no deliberate fabricated-number live test was evidenced. |
 | P0 settlement, group approval, ledger | Implemented; owner reported approved settlement and verified ledger | Exported payout reconciled in the report at gross Rs 5,880, retention Rs 294, net Rs 5,586; ledger showed 23 verified entries. No money moves. |
-| P0 member phone voice agent | Lyzr Studio flow reported working | Real inbound telephone call and DTMF are not confirmed. Pipeline mode is not confirmed. Use a clearly labeled Studio demo fallback if phone service is unavailable. |
+| P0 member phone voice agent | Lyzr Studio flow reported working; repository now includes an installable `/worker` PWA and a server-side Lyzr session broker | The PWA still needs Render environment setup and its separate worker service deployment. Real inbound telephone/PSTN calling and DTMF are not confirmed. Pipeline mode is not confirmed. The app uses WebRTC, not a phone number. |
 | P0 field validation | **Not completed** | No SHG leader was available. The handoff allows published secondary research as fallback, but that is not a real interview, quote, or usability test. State this plainly to judges. |
-| P1 call log, consent, access control | API/event and consent flows exist; staging voice was exercised | Call log stores events, not audio/transcripts. Confirm final consent wording and actual Lyzr retention settings before claiming audio is not recorded. |
+| P1 call log, consent, access control | API/event and consent flows exist; staging voice was exercised; callback requests now enter Today with a leader completion action | Call log stores event types/outcomes, not spoken questions, audio, or transcripts. Confirm final consent wording and actual Lyzr retention settings before claiming audio is not recorded. The worker PWA is a demo entry point, not worker identity authentication. |
 | P1 quality and photo evaluation | Manual leader sample capture works | Automated image analysis and a real photo evaluation set are not implemented. Do not claim AI defect detection. |
 | P1 Excel/PDF reports | Owner generated and reconciled exports | QR-to-ledger behavior and a fresh full-order export are not confirmed. |
 | P1 evaluation tables | Recovery table has unit/live statuses | The 30-case Voice Agent matrix remains `NOT_RUN`; do not infer full evaluation from smoke tests. RA-12–RA-19 remain unit-only. |
@@ -35,12 +35,13 @@
 
 ## Remaining work, in priority order
 
-1. **Review the Today recovery card update in the browser.** It now shows the current risk, each calculated option, the agent-ranked recommendation, and an optional buyer message draft. The change is in the `Devansh` branch; confirm the layout with a proposal card before presenting it.
-2. **Run an honest judge rehearsal.** Start from a known demo state, show one complete happy path, keep a Studio voice call and recorded fallback ready, and capture one clean end-to-end recording if available. Do not reset the current data until evidence is saved.
-3. **Resolve external voice requirements:** check the rubric for Pipeline mode, phone number and DTMF. If unavailable, document those as limitations and show Studio/ spoken-digit fallback. Never call Studio a live phone call.
-4. **Complete or disclose evaluation gaps:** fill only voice cases actually tested with sanitized trace references; RA-12–RA-19 need controlled validator tests if a suitable evaluation harness is added, otherwise retain `NOT_RUN` live.
-5. **Keep field and quality claims honest:** secondary sources are rationale only; image review is human-entered; no real participant quote or automated photo evaluation exists.
-6. **Confirm release deployment:** the latest backend commit must be on the branch Render actually deploys and the resulting service checked. A push to `Devansh` alone does not prove deployment. The static leader dashboard is currently run locally; no hosted dashboard deployment was found in the repository.
+1. **Deploy the worker phone PWA.** Configure `LYZR_VOICE_API_KEY`, `LYZR_VOICE_AGENT_ID`, and a separate `LYZR_VOICE_END_SIGNING_SECRET` on the staging API Web Service; deploy `render-worker.yaml` as a separate service; then install its HTTPS `/worker` URL on Android Chrome or iPhone Safari. Instructions are in `docs/worker-voice-pwa.md`.
+2. **Review the Today recovery card update in the browser.** It shows current risk, each calculated option, the agent-ranked recommendation, and any buyer message draft. Confirm the layout with a proposal card before presenting it.
+3. **Run an honest judge rehearsal.** Start from a known demo state, show one complete happy path, keep a Studio voice call and recorded fallback ready, and capture one clean end-to-end recording if available. Do not reset current data until evidence is saved.
+4. **Resolve external voice requirements:** check the rubric for Pipeline mode, phone number and DTMF. If unavailable, document those limits and show the WebRTC app or Studio fallback. Do not describe either as a live PSTN telephone call.
+5. **Complete or disclose evaluation gaps:** fill only voice cases actually tested with sanitized trace references; RA-12–RA-19 need controlled validator tests if a suitable evaluation harness is added, otherwise retain `NOT_RUN` live.
+6. **Keep field and quality claims honest:** secondary sources are rationale only; image review is human-entered; no real participant quote or automated photo evaluation exists.
+7. **Confirm release deployment:** the latest backend commit must be on the branch Render actually deploys and the resulting service checked. A push to `Devansh` alone does not prove deployment. The static leader dashboard is currently run locally; no hosted dashboard deployment was found in the repository.
 
 ## Presentation materials
 

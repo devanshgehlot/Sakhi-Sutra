@@ -1,0 +1,16 @@
+# Optional, separate Next.js service for the worker-facing voice PWA.
+# Deploy this Blueprint only after the FastAPI staging service is live and its
+# LYZR_VOICE_* variables have been configured.
+services:
+  - type: web
+    name: sakhi-sutra-worker-voice
+    runtime: node
+    plan: free
+    region: singapore
+    branch: Devansh
+    autoDeploy: false
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    envVars:
+      - key: SAKHI_API_BASE
+        value: https://sakhi-sutra-api-staging.onrender.com

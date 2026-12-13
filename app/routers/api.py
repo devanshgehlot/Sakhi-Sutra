@@ -1061,6 +1061,31 @@ def today_queue(order_id: str, limit: int = 5, db: Session = Depends(get_db),
             "actions": [],
         })
 
+    order_member_ids = {row.member_id for row in db.query(TeamMember).join(
+        Team, TeamMember.team_id == Team.id).filter(Team.order_id == order_id).all()}
+    pending_callbacks = db.query(CallLog).filter(
+        CallLog.outcome == "callback_requested",
+        CallLog.member_id.in_(order_member_ids or {"__no_order_members__"}),
+    ).order_by(CallLog.ts.asc()).all()
+    for callback in pending_callbacks:
+        member = db.get(Member, callback.member_id) if callback.member_id else None
+        items.append({
+            "id": f"callback:{callback.id}", "kind": "callback_request",
+            "priority": "high", "title": "Call member back",
+            "summary": "A member asked the leader to call them.",
+            "order_id": order_id, "team_id": None,
+            "status": callback.outcome, "source": "voice_agent",
+            "evidence": {"member_id": callback.member_id,
+                         "member_name": member.name if member else None,
+                         "requested_at": callback.ts.isoformat() + "Z"},
+            "actions": [{
+                "id": "complete_callback", "label": "Mark callback completed",
+                "method": "POST",
+                "path": f"/api/calls/{callback.id}/callback-complete?order_id={order_id}",
+                "body": {"data": {}},
+            }],
+        })
+
     priority_rank = {"urgent": 0, "high": 1, "normal": 2}
     items.sort(key=lambda item: (priority_rank[item["priority"]], item["kind"], item["id"]))
     return {"order_id": order_id, "current_day": order.current_day,
@@ -1403,6 +1428,28 @@ def calls(limit: int = 100, db: Session = Depends(get_db),
         "steps_taken": row.steps_taken or [], "transcript_ref": row.transcript_ref,
         "outcome": row.outcome,
     } for row in rows], "count": len(rows), "stub": False}
+
+
+@router.post("/calls/{call_id}/callback-complete")
+def complete_voice_callback(call_id: str, order_id: str, db: Session = Depends(get_db),
+                             identity: dict = Depends(require_roles("leader"))):
+    """Mark a queued voice callback as completed by the leader."""
+    callback = db.get(CallLog, call_id)
+    if not callback or callback.outcome != "callback_requested":
+        raise HTTPException(404, detail="Pending callback request not found")
+    membership = db.query(TeamMember).join(
+        Team, TeamMember.team_id == Team.id
+    ).filter(TeamMember.member_id == callback.member_id,
+             Team.order_id == order_id).first()
+    if not membership:
+        raise HTTPException(404, detail="Callback request not found for this order")
+    callback.outcome = "callback_completed"
+    db.add(Event(type="callback_completed", order_id=order_id,
+                 payload={"call_log_id": callback.id, "member_id": callback.member_id}))
+    append_ledger(db, "callback_completed", {
+        "call_log_id": callback.id, "member_id": callback.member_id, "order_id": order_id})
+    db.commit()
+    return {"id": callback.id, "status": callback.outcome, "stub": False}
 
 
 @router.get("/quality-checks")

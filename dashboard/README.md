@@ -15,6 +15,7 @@ with no build step and no external scripts or fonts.
 | Order health | Daily targets, team risk, delivery record and rates | `/targets`, `/risk`, `/reliability` |
 | Fairness ledger | Ledger integrity and value received in the current draft | `/ledger/verify`, `/settlement/draft` |
 | Settlement | Draft the group payout, approve by vote, show payout lines | `/settlement/draft`, `/settlement/approve` |
+| Voice API preview | Directly tests consent, PIN verification, and prepared voice messages. The conversational Lyzr Voice Agent runs separately in Lyzr Studio; use the same API origin here and in its tools to review its submissions in Today. | `/voice/consent`, `/voice/verify`, `/voice/message` |
 
 Top bar: Simulate day (scenario S1), Export Excel, Export PDF.
 

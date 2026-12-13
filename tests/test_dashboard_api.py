@@ -7,8 +7,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.database import Base
-from app.models import AgentTrace, CallLog, Event, Member, Order, Payout, QualityCheck, Team
-from app.routers.api import agent_traces, calls, list_quality_checks, report
+from app.models import (AgentTrace, CallLog, Event, Member, Order, Payout,
+                        QualityCheck, Team, TeamMember)
+from app.routers.api import (agent_traces, calls, complete_voice_callback,
+                             list_quality_checks, report, today_queue)
 
 
 class DashboardReadEndpointsTests(unittest.TestCase):
@@ -20,6 +22,7 @@ class DashboardReadEndpointsTests(unittest.TestCase):
                           deadline_day=4, materials_unit=2))
         self.db.add(Team(id="team-a", order_id="order-a", stage="stitching"))
         self.db.add(Member(id="member-a", name="Meena"))
+        self.db.add(TeamMember(member_id="member-a", team_id="team-a", role="team_lead"))
         self.db.add(CallLog(id="call-a", member_id="member-a", language="en",
             steps_taken=["verify"], transcript_ref=None, outcome="verified"))
         self.db.add(QualityCheck(id="quality-a", team_id="team-a", day=1,
@@ -59,6 +62,24 @@ class DashboardReadEndpointsTests(unittest.TestCase):
             agent_traces(order_id="missing", limit=10, db=self.db,
                          identity={"role": "leader"})
         self.assertEqual(missing.exception.status_code, 404)
+
+    def test_voice_callback_is_queued_and_leader_can_complete_it(self):
+        self.db.add(CallLog(id="callback-a", member_id="member-a", language="en",
+            steps_taken=["callback_requested"], outcome="callback_requested"))
+        self.db.commit()
+
+        result = today_queue("order-a", limit=5, db=self.db, identity={"role": "leader"})
+        item = next(row for row in result["items"] if row["kind"] == "callback_request")
+        self.assertEqual(item["evidence"]["member_name"], "Meena")
+        self.assertEqual(item["actions"][0]["path"],
+                         "/api/calls/callback-a/callback-complete?order_id=order-a")
+
+        completed = complete_voice_callback("callback-a", "order-a", db=self.db,
+                                             identity={"role": "leader"})
+        self.assertEqual(completed["status"], "callback_completed")
+        self.assertEqual(self.db.query(Event).filter_by(type="callback_completed").count(), 1)
+        refreshed = today_queue("order-a", limit=5, db=self.db, identity={"role": "leader"})
+        self.assertFalse(any(row["kind"] == "callback_request" for row in refreshed["items"]))
 
     def test_report_download_uses_saved_settlement_without_mutating_it(self):
         self.db.add(Event(type="wage_run", order_id="order-a", payload={
