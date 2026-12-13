@@ -30,16 +30,20 @@ The worker service does not need either API key in its own environment. The Fast
 1. Open the Render worker URL ending in `/worker` in Chrome. HTTPS is required for microphone access.
 2. Open Chrome's menu and tap **Install app** or **Add to Home screen**.
 3. Launch **Sakhi Sutra Worker Voice** from the home screen.
-4. Read the privacy notice, check the microphone/session consent box, and tap **Start voice call**. Allow microphone access when Chrome asks.
+4. Select **Voice + text**, read the privacy notice, check the session consent box, and tap **Start voice + text**. Allow microphone access when Chrome asks. This keeps the microphone and message box available in the same session.
 5. Speak normally. The agent asks separately for consent before accessing member records. Give the staging member ID and PIN only during that test flow; do not use real worker credentials.
-6. Tap **End call** when finished.
+6. If the assistant's transcript appears but you hear no audio, tap **Enable assistant sound** and allow sound for the site.
+7. Tap **End session** when finished.
 
 ### iPhone / Safari
 
 1. Open the HTTPS worker URL ending in `/worker` in Safari.
 2. Tap **Share > Add to Home Screen > Add**.
-3. Open the new home-screen icon, accept the microphone/session notice, and tap **Start voice call**. Allow microphone access.
-4. End the session with **End call**.
+3. Open the new home-screen icon, select **Voice + text**, accept the session notice, and tap **Start voice + text**. Allow microphone access.
+4. If the assistant's transcript appears but you hear no audio, tap **Enable assistant sound**.
+5. End the session with **End session**.
+
+Choose **Text chat** if you do not want to enable the microphone, or **Voice** for a voice-first session. The chat box remains available during an active session. The combined mode is the simplest way to speak and type without switching sessions.
 
 If microphone access fails, open the HTTPS URL in Chrome on Android or Safari on iPhone and allow microphone access in browser/site settings. Local `http://` addresses on a phone are not secure microphone origins.
 
@@ -76,7 +80,7 @@ Set `SAKHI_API_BASE=http://127.0.0.1:8000` for Next.js, start FastAPI and Next.j
 
 ## Prototype limits
 
-- This gives a home-screen app experience without an Android APK build.
+- This gives a home-screen app experience without an Android APK build. Voice and text messages use the same WebRTC session and Lyzr agent.
 - It uses internet WebRTC audio; it does not provide a dialable phone number or PSTN telephony.
 - The dashboard does not store call audio or raw transcript text. The voice API logs activity events, and backend submissions are shown as records for leader review.
 - This demo does not authenticate workers before opening the voice session. Keep it limited to the staging environment and test account. A real worker rollout needs worker identity/authentication, abuse controls, privacy/retention policy, and consent review.

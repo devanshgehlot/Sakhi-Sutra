@@ -11,12 +11,14 @@ export default function WorkerVoiceApp() {
   const [consented, setConsented] = useState(false);
   const [status, setStatus] = useState('Ready when you are');
   const [active, setActive] = useState(false);
-  const [mode, setMode] = useState('voice');
+  const [mode, setMode] = useState('both');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState([]);
   const chatEndRef = useRef(null);
+  const audioElementsRef = useRef([]);
+  const [audioNeedsTap, setAudioNeedsTap] = useState(false);
 
   useEffect(() => {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/worker-sw.js').catch(() => {});
@@ -43,6 +45,8 @@ export default function WorkerVoiceApp() {
         await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
         room.disconnect();
       }
+      audioElementsRef.current.forEach((audio) => { audio.pause(); audio.remove(); });
+      audioElementsRef.current = [];
       if (session?.roomName && session?.endToken) {
         await fetch(endPath, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -62,6 +66,7 @@ export default function WorkerVoiceApp() {
     if (!consented || busy || active) return;
     setBusy(true);
     setError('');
+    setMessages([]);
     setStatus('Connecting to the voice assistant...');
     let room;
     let session;
@@ -72,6 +77,7 @@ export default function WorkerVoiceApp() {
 
       const { Room, RoomEvent, Track } = await import('livekit-client');
       room = new Room({ adaptiveStream: true, dynacast: true });
+      setAudioNeedsTap(false);
       room.registerTextStreamHandler('lk.transcription', (reader, participantInfo) => {
         reader.readAll().then((text) => {
           const content = text.trim();
@@ -86,9 +92,17 @@ export default function WorkerVoiceApp() {
         audio.autoplay = true;
         audio.setAttribute('playsinline', 'true');
         document.body.appendChild(audio);
+        audioElementsRef.current.push(audio);
+        audio.play().catch(() => setAudioNeedsTap(true));
       });
-      room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()));
+      room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => {
+        element.pause?.();
+        element.remove();
+        audioElementsRef.current = audioElementsRef.current.filter((audio) => audio !== element);
+      }));
       room.on(RoomEvent.Disconnected, () => {
+        audioElementsRef.current.forEach((audio) => { audio.pause(); audio.remove(); });
+        audioElementsRef.current = [];
         if (roomRef.current === room) {
           roomRef.current = null;
           sessionRef.current = null;
@@ -98,12 +112,11 @@ export default function WorkerVoiceApp() {
       });
 
       await room.connect(session.livekitUrl, session.userToken);
-      if (mode === 'voice') await room.localParticipant.setMicrophoneEnabled(true);
+      if (mode !== 'chat') await room.localParticipant.setMicrophoneEnabled(true);
       roomRef.current = room;
       sessionRef.current = session;
       setActive(true);
-      setMessages([]);
-      setStatus(mode === 'voice' ? 'Connected. The assistant will speak first.' : 'Connected. Type a message to begin.');
+      setStatus(mode === 'chat' ? 'Connected. Type a message to begin.' : mode === 'both' ? 'Connected. You can speak or type at any time.' : 'Connected. Speak to the assistant.');
     } catch (cause) {
       room?.disconnect();
       if (session?.roomName && session?.endToken) {
@@ -126,13 +139,26 @@ export default function WorkerVoiceApp() {
     if (!text || !room || !active || busy) return;
     setDraft('');
     setError('');
-    setMessages((current) => [...current, { id: `${Date.now()}-${Math.random()}`, speaker: 'You', content: text }]);
+    const messageId = `${Date.now()}-${Math.random()}`;
+    setMessages((current) => [...current, { id: messageId, speaker: 'You', content: text }]);
     try {
       await room.localParticipant.sendText(text, { topic: 'lk.chat' });
     } catch {
       setError('Message could not be sent. Check your connection and try again.');
-      setMessages((current) => current.filter((message) => message.content !== text || message.speaker !== 'You'));
+      setMessages((current) => current.filter((message) => message.id !== messageId));
       setDraft(text);
+    }
+  }
+
+  async function enableAssistantAudio() {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await room.startAudio();
+      await Promise.all(audioElementsRef.current.map((audio) => audio.play()));
+      setAudioNeedsTap(false);
+    } catch {
+      setError('Assistant audio is still blocked. Allow sound for this site, then tap Enable sound again.');
     }
   }
 
@@ -148,7 +174,8 @@ export default function WorkerVoiceApp() {
           <p>Your speech and typed messages are sent to the voice service during the session. The assistant will separately ask your permission before accessing member records. You can end the session at any time. Use staging demo credentials only.</p>
         </div>
         {!active && <div className="worker-mode" role="group" aria-label="Choose how to communicate">
-          <button type="button" className={mode === 'voice' ? 'worker-mode-selected' : ''} disabled={busy} onClick={() => setMode('voice')}>Voice call</button>
+          <button type="button" className={mode === 'both' ? 'worker-mode-selected' : ''} disabled={busy} onClick={() => setMode('both')}>Voice + text</button>
+          <button type="button" className={mode === 'voice' ? 'worker-mode-selected' : ''} disabled={busy} onClick={() => setMode('voice')}>Voice</button>
           <button type="button" className={mode === 'chat' ? 'worker-mode-selected' : ''} disabled={busy} onClick={() => setMode('chat')}>Text chat</button>
         </div>}
         <label className="worker-consent">
@@ -156,11 +183,12 @@ export default function WorkerVoiceApp() {
           <span>I agree to send my voice or typed messages to the assistant for this session.</span>
         </label>
         <button className={`worker-button ${active ? 'worker-button-stop' : ''}`} disabled={busy || (!active && !consented)} onClick={active ? endSession : startSession}>
-          {busy ? 'Please wait...' : active ? 'End session' : mode === 'voice' ? 'Start voice call' : 'Start text chat'}
+          {busy ? 'Please wait...' : active ? 'End session' : mode === 'chat' ? 'Start text chat' : mode === 'both' ? 'Start voice + text' : 'Start voice call'}
         </button>
         <p className="worker-status" role="status">{status}</p>
         {error && <p className="worker-error" role="alert">{error}</p>}
-        {active && <section className="worker-chat" aria-label="Conversation">
+        {active && <button type="button" className="worker-audio-button" onClick={enableAssistantAudio}>{audioNeedsTap ? 'Enable assistant sound' : 'Enable or restore assistant sound'}</button>}
+        {active && mode !== 'voice' && <section className="worker-chat" aria-label="Conversation">
           <h2>Chat</h2>
           <div className="worker-chat-log" aria-live="polite" aria-relevant="additions text">
             {messages.length === 0 && <p className="worker-chat-empty">Messages and spoken replies will appear here. You can type your member ID and PIN when asked.</p>}

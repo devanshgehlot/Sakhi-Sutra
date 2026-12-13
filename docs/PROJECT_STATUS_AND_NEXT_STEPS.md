@@ -25,14 +25,15 @@ The architecture follows the handoff's core rule: **AI proposes or speaks; code 
 
 - Automated checks previously reported: Python suite 201 passed; voice template validator passed; buyer tests 2 passed; Next.js build succeeded.
 - The owner reports exercising the local dashboard workflow through settlement, ledger verification, and PDF/Excel export. Export totals matched the displayed payout.
-- The owner reports staging voice tool/authentication checks; hours and count were visible in the leader queue and approved.
+- The owner reports that the deployed worker PWA completed voice/text tests; callback and count entries appeared in Today and were leader reviewed. A later hours call still needs status-code diagnosis (duplicate same-day entry returns 409; session-header failures return 401). The latest combined voice/text playback change combined voice/text playback change is pending Render deployment.
 - Recovery Agent live results: RA-01-RA-09 and RA-20 `PASS_LIVE`; RA-10-RA-11 `PASS_LIVE_TOOL`; RA-12-RA-19 `NOT_RUN` live and `PASS_UNIT`.
 - See `docs/prototype-closeout-status.md` for limitations and remaining tasks. See `documentation/testing_report.md` for what these checks do and do not establish.
 
 ## Next actions
 
-1. Deploy the pushed worker PWA and configure the Lyzr session broker on the staging API. Follow `docs/worker-voice-pwa.md`; Render uses manual deployment, so verify both services show Live.
-2. Use the phone PWA and laptop dashboard against the same staging API/database. Confirm a phone work submission appears in Today for leader review and its event appears in Call log.
-3. Resolve whether Pipeline mode, a real telephone number, and DTMF are rubric requirements. If unavailable, show the WebRTC/Studio fallback and state the limitation.
-4. Record actual voice evaluation outcomes only when supported by sanitized traces. Keep unrun cases as `NOT_RUN`.
-5. Prepare the final slide deck and fallback recording if they are not already stored outside this repo. Distinguish published secondary research from local interviews, do not claim automated photo inspection or real payment, and use the demo sequence in the closeout checklist.
+1. Deploy the latest `Devansh` commit to `sakhi-sutra-worker-voice`; test **Voice + text** in one session and test assistant audio on a second call. Use **Enable assistant sound** if the browser blocks autoplay.
+2. Inspect the failed `log_hours` tool trace. Same member ID is fine; a duplicate member/team/day row returns HTTP 409. HTTP 401 means the current `X-Voice-Session` was missing, invalid, or expired. Do not weaken backend session checks.
+3. Keep voice evaluation statuses honest. The 30-case matrix is still `NOT_RUN`; populate only with evidence-backed results. Recovery cases RA-12 through RA-19 are unit-only.
+4. Resolve rubric needs for Pipeline mode, PSTN phone access, and DTMF; none is evidenced as complete. The installed PWA is WebRTC, not a dialable telephone service.
+5. Field validation with an SHG leader and automated photo-quality evaluation remain incomplete. Buyer sample approval/delivery are mock-only; QR-to-ledger and a hosted judge dashboard need confirmation.
+6. Final deployment checks: both staging services Live, phone-created actions visible in the same staging laptop dashboard, and no secrets or test PINs exposed in evidence.
