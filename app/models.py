@@ -58,6 +58,16 @@ class Order(Base):
     checklist: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class BuyerOrderState(Base):
+    """Buyer-visible milestone state, separate from private order costing data."""
+    __tablename__ = "buyer_order_state"
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), primary_key=True)
+    sample_status: Mapped[str] = mapped_column(String, default="not_available")
+    delivery_status: Mapped[str] = mapped_column(String, default="not_available")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow,
+                                                  onupdate=datetime.utcnow)
+
+
 class Stage(Base):
     __tablename__ = "stages"
     id: Mapped[str] = mapped_column(String, primary_key=True)

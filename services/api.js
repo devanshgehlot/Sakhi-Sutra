@@ -1,6 +1,5 @@
 // API ADAPTER for the buyer link (the only Person 4 web screen kept after PDF 2).
-// One place to switch between MOCK and the real FastAPI backend. Only endpoints that exist in the team contract are called for real;
-// anything else throws NotInContractError instead of inventing a URL. Member features are NOT here: members use the phone call (see phone-experience/).
+// One place to switch between MOCK and the real FastAPI backend. Buyer actions run through the server-side order-scoped proxy.
 import { mockRawBuyerOrder } from './mockData.js';
 import { sanitizeBuyerOrder } from './buyerView.js';
 
@@ -15,7 +14,7 @@ export const INTEGRATION_STATUS = {
   'POST /api/orders': 'backend: leader session only. NOT callable from the buyer page (mock only)',
   'POST /api/orders/{id}/offer': 'not wired to the buyer page (mock only)',
   'GET /api/orders/{id}': 'REAL via server route app/api/buyer/[token] (buyer session; costing stripped by allowlist). Untested against the real backend',
-  'buyer magic link, sample approval, delivery confirm, counter-offer view': 'NOT IN CONTRACT - mock only (PDF v2: buyer link is Person 3 stretch if Person 4 has not built it; coordinate with Person 3)',
+  'GET /api/buyer/{token}, sample approval, delivery confirmation': 'REAL via server-side order-scoped proxy; the service API key never reaches the browser',
 };
 
 const delay = (ms = 150) => new Promise((r) => setTimeout(r, ms));
@@ -45,6 +44,24 @@ export const api = {
     if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`, res.status);
     return sanitizeBuyerOrder(data);
   },
-  async approveSample() { if (!USE_MOCK) throw new NotInContractError('Sample approval'); await delay(); mock.sample = 'approved'; return { ok: true }; },
-  async confirmDelivery() { if (!USE_MOCK) throw new NotInContractError('Delivery confirmation'); await delay(); mock.delivery = 'confirmed'; return { ok: true }; },
+  async buyerAction(token, action) {
+    if (USE_MOCK) {
+      await delay();
+      if (action === 'approve_sample') mock.sample = 'approved';
+      if (action === 'confirm_delivery') mock.delivery = 'confirmed';
+      return { ok: true };
+    }
+    let res;
+    try {
+      res = await fetch(`/api/buyer/${encodeURIComponent(token)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+    } catch { throw new ApiError('Network error', undefined); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.detail || data.error || `HTTP ${res.status}`, res.status);
+    return data;
+  },
+  async approveSample(token) { return api.buyerAction(token, 'approve_sample'); },
+  async confirmDelivery(token) { return api.buyerAction(token, 'confirm_delivery'); },
 };

@@ -6,9 +6,9 @@
 
 ## Executive status
 
-The core leader workflow, staging API, Lyzr recovery flow, staging voice tools, installable worker voice web app, and public static leader dashboard are implemented. The owner reports successfully exercising the principal local workflow, staging voice interactions, dashboard review of worker submissions, and combined voice-and-text calls.
+The core leader workflow, staging API, Lyzr recovery flow, staging voice tools, installable worker voice web app, and public static leader dashboard are implemented. The owner reports successfully exercising the principal local workflow, staging voice interactions, dashboard review of worker submissions, and combined voice-and-text calls. A teammate is currently running the voice evaluation cases; their results are pending.
 
-**The project is not yet fully closed out end to end.** The largest remaining gaps are a documented voice-agent evaluation, recovery-agent live cases RA-12–RA-19, buyer actions that are still mock-only, a complete buyer-to-worker-to-leader-to-settlement rehearsal, field validation (or an explicit research fallback), and a safe plan for independent judge access to the hosted dashboard. The latest synthetic voice evaluation fixtures are committed but have not yet been provisioned into staging.
+**The project is not yet fully closed out end to end.** The largest remaining gaps are the pending voice-agent evaluation results, recovery-agent live cases RA-12–RA-19, deploying and verifying the newly connected buyer actions, a complete buyer-to-worker-to-leader-to-settlement rehearsal, field validation (or an explicit research fallback), and a safe plan for independent judge access to the hosted dashboard. The latest synthetic voice evaluation fixtures are committed but have not yet been provisioned into staging.
 
 The design principle is: **AI speaks or proposes; deterministic backend code calculates; people approve.** No payout or other real money transfer occurs.
 
@@ -45,7 +45,7 @@ The design principle is: **AI speaks or proposes; deterministic backend code cal
 
 ### Buyer, quality, settlement, and exports
 
-- The Next.js buyer portal exists, but it defaults to mock data; sample approval and delivery confirmation are not yet end-to-end connected to persistent backend state.
+- The Next.js buyer portal now has a server-side order-scoped proxy. It keeps the API key off the browser and exposes only allowlisted order fields. Buyer sample approval and delivery confirmation persist in a separate backend state table and append audit ledger entries. The leader dashboard's Order health page can publish a sample and request delivery confirmation. Deployment still requires `NEXT_PUBLIC_USE_MOCK=false`, server-only API settings, and a random buyer link mapping on the Next.js service.
 - Quality checks support leader-entered samples, defect counts, tags, and optional photo references. Automated photo defect detection is out of scope for this prototype.
 - Settlement computes draft allocations and records group/leader approval decisions. Amounts are simulated; there is no payment rail or money transfer.
 - Excel and PDF exports exist. The owner generated both locally and reported that the example export reconciled to the displayed payout. A fresh full-order export is still a closeout check. QR-to-ledger behavior is not confirmed.
@@ -62,7 +62,7 @@ The design principle is: **AI speaks or proposes; deterministic backend code cal
 | Staging voice tools and member session security | Implemented; core flows owner-reported working | Complete the matrix in `docs/voice-agent-evaluation.csv`. Confirm a fresh unique-day hours write and leader review. |
 | Synthetic data for earnings, non-lead, and lockout voice cases | Provisioning script committed, not yet run | Run `scripts/provision_staging_voice_eval_fixtures.py` against the staging Postgres DB; details below. |
 | Worker phone experience | Installable WebRTC PWA deployed and owner-reported working | Rehearse install/start/consent/verify/read/write/end/restart using staging. It is not PSTN or a native APK. |
-| Buyer approval and delivery | Buyer view exists; actions are mock-only | Connect the buyer actions to backend records if the rubric requires the buyer journey to persist. Otherwise label them mock-only in the demo. |
+| Buyer approval and delivery | Implemented in code with scoped sessions, persistent state, and ledger entries | Configure the Next.js service environment and buyer token mapping, deploy, then verify sample and delivery transitions in staging. |
 | Quality checks | Manual leader entry implemented | Automated photo analysis is explicitly out of scope; do not claim it. |
 | Settlement and ledger | Implemented; owner reported an approved settlement and 23 ledger entries verified | Re-run on the final scenario and check ledger integrity before/after settlement. No real payment is made. |
 | Reports | PDF/Excel implemented and previously generated | Generate a fresh full-order export and check totals against settlement. Confirm QR-to-ledger only if it is required by the handoff. |
@@ -103,9 +103,9 @@ Record `PASS` only when supported by a sanitized trace or dashboard/record evide
 
 Run RA-12–RA-19 only if the isolated scenario and time allow. Otherwise retain their `NOT_RUN` live status and state that unit coverage passed but those live scenarios were not exercised. Do not mark a case passed just because the unit test passes.
 
-### 4. Verify buyer-to-ledger behavior and exports
+### 4. Deploy and verify the buyer journey
 
-On a controlled test order, determine whether buyer sample approval and delivery must persist for the rubric. If yes, replace the mock-only actions with backend calls and check the leader view. Generate a fresh full-order Excel/PDF after settlement and compare totals. Confirm QR-to-ledger only if that feature is in the required handoff.
+In the Render Next.js worker service, set `SAKHI_API_BASE` to the staging API, set `SAKHI_API_KEY` as a server-only secret, set `NEXT_PUBLIC_USE_MOCK=false`, and set `SAKHI_BUYER_LINKS` to a JSON object mapping a long random URL token to `lyzr-staging-test-order`. Open `/buyer/<token>` and verify that the order view contains only public order-level fields. In the leader dashboard's Order health page, publish a sample; approve it through the buyer link and confirm the status changes in both views. Then request delivery confirmation from the leader dashboard, confirm through the buyer link, and confirm persisted state and ledger entries. Do not paste the buyer token or API key into Git or public messages. Generate a fresh full-order Excel/PDF after settlement and compare totals. Confirm QR-to-ledger only if that feature is in the required handoff.
 
 ### 5. Complete deployment, privacy, and field checks
 
@@ -123,7 +123,7 @@ Use one controlled scenario and the same staging order throughout:
 4. Refresh the hosted leader dashboard, find the pending record in Today, and approve it.
 5. Show the Recovery Agent's calculated options, saved trace, and leader decision (if the selected scenario has a shortfall).
 6. Draft and approve settlement, verify the ledger, and export the report.
-7. Confirm the buyer-facing view reflects only the features that are truly connected; label mock-only behavior.
+7. Confirm the buyer-facing view reflects the persisted sample/delivery transitions and only allowlisted order-level fields.
 
 Do not use **Reset demo data** on a shared environment during this rehearsal. Keep test activity in isolated staging or a local database.
 
@@ -137,6 +137,7 @@ Do not use **Reset demo data** on a shared environment during this rehearsal. Ke
 ## Related instructions
 
 - Isolated staging setup and test fixtures: `docs/staging-voice-testing.md`
+- Buyer portal Render setup and staging walkthrough: `docs/buyer-portal-deployment.md`
 - Phone installation and dashboard connection: `docs/worker-voice-pwa.md`
 - Voice evaluation matrix: `docs/voice-agent-evaluation.csv`
 - Recovery evaluation matrix: `docs/recovery-agent-evaluation.csv`

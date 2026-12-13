@@ -2,6 +2,7 @@
 
 **Updated:** 13 December 2026
 **Detailed status and prioritized work plan:** `docs/PROJECT_STATUS_AND_NEXT_STEPS.md`
+**Buyer portal staging setup:** `docs/buyer-portal-deployment.md`
 **Basis:** repository review and owner-reported local, staging, and hosted runs. Reported results are not independent reproduction or participant validation.
 
 ## Closeout decision
@@ -29,7 +30,7 @@ Remaining closeout evidence includes the 30-case Voice Agent matrix, Recovery Ag
 | Public leader dashboard | Hosted static dashboard deployed; owner reports it is working | The page is public, but actions require the operator to enter the shared staging API key. Do not distribute the key; independent judge authentication is not implemented. |
 | Quality | Manual leader-entered samples and defects | Automated photo defect detection is outside this prototype's scope. |
 | Settlement, fairness ledger, exports | Implemented; owner reported approval, 23-entry ledger verification, and PDF/Excel generation | Re-run against the final scenario and reconcile a fresh full-order export. No money transfers. |
-| Buyer portal | View exists | Sample approval and delivery are mock-only unless later connected; label this honestly. |
+| Buyer portal | Server-side order-scoped proxy, persisted sample/delivery status, and audit events are implemented in code | Configure server-only Render environment and buyer token mapping, deploy, then verify both transitions in staging. The public link acts as a bearer credential; share it only with the intended buyer. |
 | Field and privacy validation | No SHG leader validation recorded | Secondary research is not participant validation. Check actual Lyzr data-retention settings before making provider-retention claims. |
 
 ## Current remaining work
@@ -37,7 +38,7 @@ Remaining closeout evidence includes the 30-case Voice Agent matrix, Recovery Ag
 1. Run `scripts/provision_staging_voice_eval_fixtures.py` using the instructions in `docs/staging-voice-testing.md`. It adds synthetic test-only earnings, a non-lead member, and a lockout account to isolated staging; it does not reset existing records.
 2. Exercise VA-01–VA-30 in `docs/voice-agent-evaluation.csv` and record only evidence-backed results. Use a fresh day for positive hours tests, the separate lockout member for lockout, and the earnings fixture for the positive earnings message. Mark unsupported telephone/DTMF cases as out of scope if that matches the agreed rubric.
 3. Run RA-12–RA-19 live if practical; otherwise retain their not-run live status and disclose that only unit coverage passed.
-4. Decide whether buyer sample approval/delivery persistence and QR-to-ledger behavior are required. Implement buyer actions if required; otherwise disclose the mock-only limitation.
+4. Configure and deploy the buyer portal with mock mode disabled, a server-only API key, and a high-entropy token mapped to the staging order. Verify leader-published sample -> buyer approval and leader-requested delivery confirmation -> buyer confirmation. Verify ledger entries and the buyer data allowlist.
 5. Generate a fresh full-order PDF/Excel after settlement and compare the totals. Check ledger integrity after the final scenario.
 6. Confirm the staging API, worker PWA, and hosted dashboard are Live and use the same staging database. Perform one phone-to-dashboard submission and leader decision.
 7. Seek a short SHG leader review if available. If unavailable, disclose that and use cited secondary research as a fallback. Review consent language, worker identity limits, and Lyzr provider retention.

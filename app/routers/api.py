@@ -17,7 +17,7 @@ from app.dependencies import require_api_key, require_identity, require_roles
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+from app.models import (AccessLog, Attendance, BuyerOrderState, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
                         Member, MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
                         TeamMember, Vote, QualityCheck, ReliabilityRecord, AgentTrace)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
@@ -110,6 +110,86 @@ def buyer_session(order_id: str):
             "role": "buyer", "order_id": order_id, "expires_in_minutes": 30}
 
 
+def _buyer_order_state(db: Session, order_id: str) -> BuyerOrderState:
+    state = db.get(BuyerOrderState, order_id)
+    if state is None:
+        state = BuyerOrderState(order_id=order_id)
+        db.add(state)
+        db.flush()
+    return state
+
+
+def _require_buyer_order(identity: dict, order_id: str):
+    if identity.get("role") != "buyer" or identity.get("order_id") != order_id:
+        raise HTTPException(403, detail="Buyer link is limited to its order")
+
+
+@router.post("/orders/{order_id}/buyer/sample/submit")
+def submit_buyer_sample(order_id: str, db: Session = Depends(get_db),
+                        identity: dict = Depends(require_roles("leader"))):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    state = _buyer_order_state(db, order_id)
+    if state.sample_status == "approved":
+        raise HTTPException(409, detail="The buyer has already approved this sample")
+    if state.sample_status == "submitted":
+        return {"order_id": order_id, "sample_status": state.sample_status, "stub": False}
+    state.sample_status = "submitted"
+    append_ledger(db, "buyer_sample_submitted", {"order_id": order_id})
+    db.commit()
+    return {"order_id": order_id, "sample_status": state.sample_status, "stub": False}
+
+
+@router.post("/orders/{order_id}/buyer/delivery/request-confirmation")
+def request_buyer_delivery_confirmation(order_id: str, db: Session = Depends(get_db),
+                                        identity: dict = Depends(require_roles("leader"))):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    state = _buyer_order_state(db, order_id)
+    if state.delivery_status == "confirmed":
+        raise HTTPException(409, detail="The buyer has already confirmed delivery")
+    if state.delivery_status == "pending":
+        return {"order_id": order_id, "delivery_status": state.delivery_status, "stub": False}
+    state.delivery_status = "pending"
+    append_ledger(db, "buyer_delivery_confirmation_requested", {"order_id": order_id})
+    db.commit()
+    return {"order_id": order_id, "delivery_status": state.delivery_status, "stub": False}
+
+
+@router.post("/orders/{order_id}/buyer/sample/approve")
+def approve_buyer_sample(order_id: str, db: Session = Depends(get_db),
+                         identity: dict = Depends(require_identity)):
+    _require_buyer_order(identity, order_id)
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    state = db.get(BuyerOrderState, order_id)
+    if not state or state.sample_status != "submitted":
+        raise HTTPException(409, detail="There is no sample awaiting buyer approval")
+    state.sample_status = "approved"
+    append_ledger(db, "buyer_sample_approved", {"order_id": order_id})
+    db.commit()
+    return {"order_id": order_id, "sample_status": state.sample_status, "stub": False}
+
+
+@router.post("/orders/{order_id}/buyer/delivery/confirm")
+def confirm_buyer_delivery(order_id: str, db: Session = Depends(get_db),
+                           identity: dict = Depends(require_identity)):
+    _require_buyer_order(identity, order_id)
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    state = db.get(BuyerOrderState, order_id)
+    if not state or state.delivery_status != "pending":
+        raise HTTPException(409, detail="Delivery is not awaiting buyer confirmation")
+    state.delivery_status = "confirmed"
+    append_ledger(db, "buyer_delivery_confirmed", {"order_id": order_id})
+    db.commit()
+    return {"order_id": order_id, "delivery_status": state.delivery_status, "stub": False}
+
+
 def append_ledger(db: Session, action: str, payload: dict):
     previous = db.query(LedgerEntry).order_by(LedgerEntry.seq.desc()).first()
     prev_hash = previous.hash if previous else ""
@@ -169,10 +249,13 @@ def get_order(order_id: str, db: Session = Depends(get_db),
     costing = compute_costing(qty=order.qty, materials_unit=order.materials_unit)
     offer_evaluation = evaluate_offer(offer=order.offer, qty=order.qty,
                                       floor_price=costing["floor_price"]) if order.offer is not None else None
+    buyer_state = db.get(BuyerOrderState, order_id)
     return {"id": order.id, "buyer": order.buyer, "item": order.item, "qty": order.qty,
             "deadline_day": order.deadline_day, "current_day": order.current_day,
             "status": order.status, "materials_unit": order.materials_unit, "offer": order.offer,
             "quote": order.quote, "payment_terms": order.payment_terms, "checklist": order.checklist,
+            "sample_status": buyer_state.sample_status if buyer_state else "not_available",
+            "delivery_status": buyer_state.delivery_status if buyer_state else "not_available",
             "costing": costing, "offer_evaluation": offer_evaluation, "stub": False}
 
 

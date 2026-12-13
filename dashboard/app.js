@@ -588,10 +588,11 @@ function genericTable(rows) {
 }
 
 async function healthView() {
-  const [targets, risk, rel] = await Promise.all([
+  const [targets, risk, rel, order] = await Promise.all([
     api("GET", `/api/orders/${S.orderId}/targets`),
     api("GET", `/api/orders/${S.orderId}/risk`),
     api("GET", "/api/reliability"),
+    api("GET", `/api/orders/${S.orderId}`),
   ]);
   const pct = (block) => (block.measured && block.percent !== null ? `${block.percent}%` : "not measured");
   return `
@@ -610,6 +611,15 @@ async function healthView() {
     <h2>Team risk ${risk.stub ? '<span class="badge preview">preview</span>' : ""}</h2>
     ${risk.stub ? `<p class="muted small">Scripted preview until the risk engine is connected.</p>` : ""}
     ${genericTable(risk.teams)}
+  </div>
+  <div class="card">
+    <h2>Buyer portal milestones</h2>
+    <p>Sample: <strong>${esc(order.sample_status || "not_available")}</strong> · Delivery confirmation: <strong>${esc(order.delivery_status || "not_available")}</strong></p>
+    <p class="muted small">Publish a sample for buyer review, then request delivery confirmation after the order has actually been delivered.</p>
+    <div class="row">
+      <button data-action="publish-buyer-sample" type="button" ${["submitted", "approved"].includes(order.sample_status) ? "disabled" : ""}>Publish sample for buyer</button>
+      <button data-action="request-buyer-delivery" type="button" ${["pending", "confirmed"].includes(order.delivery_status) ? "disabled" : ""}>Request buyer delivery confirmation</button>
+    </div>
   </div>
   <div class="card">
     <h2>Record delivery</h2>
@@ -929,6 +939,16 @@ const handlers = {
     const res = await run("Record delivery", () => api("POST", `/api/orders/${S.orderId}/reliability`,
       { data: { delivered_on_time: onTime } }));
     if (res) { toast("Delivery recorded."); go("health"); }
+  },
+
+  async "publish-buyer-sample"() {
+    const res = await run("Publish buyer sample", () => api("POST", `/api/orders/${S.orderId}/buyer/sample/submit`, {}));
+    if (res) { toast("Sample is ready for buyer review."); go("health"); }
+  },
+
+  async "request-buyer-delivery"() {
+    const res = await run("Request buyer delivery confirmation", () => api("POST", `/api/orders/${S.orderId}/buyer/delivery/request-confirmation`, {}));
+    if (res) { toast("Buyer can now confirm delivery."); go("health"); }
   },
 
   async act(el) {
