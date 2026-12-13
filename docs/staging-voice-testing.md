@@ -45,3 +45,27 @@ Lyzr's secret/header configuration, not in the OpenAPI document or source code.
 Consent and voice requests will change the staging database by design. Use the
 staging service URL and staging `X-API-Key` for every test; do not use the
 shared service URL or its key.
+
+## Optional fixtures for the full voice evaluation
+
+After the dedicated voice member exists, you can add the extra evaluation data
+without resetting the staging database. From the repository root in PowerShell:
+
+```powershell
+$env:SAKHI_ENVIRONMENT = "staging"
+$secureDbUrl = Read-Host "Paste the staging Postgres External Database URL" -AsSecureString
+$env:SAKHI_DATABASE_URL = ([System.Management.Automation.PSCredential]::new("staging-db", $secureDbUrl)).GetNetworkCredential().Password
+try {
+  py scripts/provision_staging_voice_eval_fixtures.py --confirm-staging
+} finally {
+  Remove-Item Env:SAKHI_DATABASE_URL -ErrorAction SilentlyContinue
+  Remove-Item Env:SAKHI_ENVIRONMENT -ErrorAction SilentlyContinue
+}
+```
+
+The script is additive and idempotent. It adds clearly synthetic approved hours
+and a synthetic approved payout for the primary test member, plus a regular
+non-lead member and a separate member for the three-attempt lockout case. It
+prints new PINs once. It does not alter the primary member's PIN or reset any
+existing staging data. Keep the PINs outside Git and use them only with the
+staging API. The synthetic payout is test data, not a claim about actual wages.
