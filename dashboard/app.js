@@ -608,7 +608,7 @@ async function membersView() {
   const teams = teamResult.teams || [];
   const members = memberResult.members || [];
   const assigned = (member) => (member.teams || []).map((team) =>
-    `${esc(team.stage)} (${esc(team.team_id)})`).join(", ") || "No current team";
+    `${esc(team.stage)} (${esc(team.team_id)}; ${team.from_day <= Math.max(1, S.order?.current_day || 0) && team.to_day >= Math.max(1, S.order?.current_day || 0) ? "active today" : `active day ${team.from_day}–${team.to_day}`})`).join(", ") || "No team assignment";
   const oneTime = S.memberCredentialNotice ? `<div class="banner warn credential-once"><strong>Show these credentials to the member now.</strong> The PIN is displayed only in this page session and will disappear when you leave this screen.
     <div><strong>Member ID:</strong> <code>${esc(S.memberCredentialNotice.id)}</code> &nbsp; <strong>PIN:</strong> <code>${esc(S.memberCredentialNotice.pin)}</code></div>
     <button class="small-btn" data-action="dismiss-member-credentials" type="button">I have recorded these securely</button></div>` : "";
@@ -619,10 +619,11 @@ async function membersView() {
       <label>Member name<input id="new-member-name" autocomplete="off" required></label>
       <label>Member ID (optional)<input id="new-member-id" autocomplete="off" placeholder="Generated if left blank"></label>
       <label>Assign team<select id="new-member-team">${teams.map((team) => `<option value="${esc(team.id)}">${esc(team.stage)} · ${esc(team.id)}</option>`).join("")}</select></label>
+      <label>Account role<select id="new-member-role"><option value="member">Member — can report own hours and concerns</option><option value="team_lead">Team lead — can also report the team’s piece count</option></select></label>
     </div><button class="primary" data-action="create-member" type="button" ${teams.length ? "" : "disabled"}>Create member and generate PIN</button></div>
     <div class="card"><h2>Current members (${members.length})</h2>
-      ${members.length ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Member ID</th><th>Assigned team</th><th>PIN status</th><th>Leader actions</th></tr></thead><tbody>
-        ${members.map((member) => `<tr><td>${esc(member.name)}</td><td><code>${esc(member.id)}</code></td><td>${assigned(member)}</td>
+      ${members.length ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Member ID</th><th>Role</th><th>Assigned team</th><th>PIN status</th><th>Leader actions</th></tr></thead><tbody>
+        ${members.map((member) => `<tr><td>${esc(member.name)}</td><td><code>${esc(member.id)}</code></td><td>${member.role === "team_lead" ? "Team lead" : "Member"}</td><td>${assigned(member)}</td>
           <td>${member.pin_locked ? '<span class="badge urgent">Locked</span>' : '<span class="badge ok">Active</span>'}${member.pin_failures ? ` · ${esc(member.pin_failures)} failed attempts` : ""}</td>
           <td class="member-actions">${member.pin_locked ? `<button class="small-btn primary" data-action="unlock-member" data-id="${esc(member.id)}" type="button">Unlock</button>` : ""}
             <button class="small-btn" data-action="reset-member-pin" data-id="${esc(member.id)}" type="button">Reset PIN</button></td></tr>`).join("")}
@@ -895,10 +896,11 @@ const handlers = {
     const name = $("#new-member-name").value.trim();
     const memberId = $("#new-member-id").value.trim();
     const teamId = $("#new-member-team").value;
+    const role = $("#new-member-role").value;
     if (!name || !teamId) { toast("Enter the member’s name and choose a team.", true); return; }
-    if (!confirm(`Create a member account for ${name}? A new PIN will be shown once.`)) return;
+    if (!confirm(`Create a ${role === "team_lead" ? "team lead" : "member"} account for ${name}? A new PIN will be shown once.`)) return;
     const result = await run("Create member", () => api("POST", "/api/members", {
-      data: { order_id: S.orderId, name, member_id: memberId || undefined, team_id: teamId },
+      data: { order_id: S.orderId, name, member_id: memberId || undefined, team_id: teamId, role },
     }));
     if (result) { S.memberCredentialNotice = { id: result.id, pin: result.pin }; toast("Member created. Share the displayed PIN privately."); go("members"); }
   },

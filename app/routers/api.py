@@ -289,7 +289,8 @@ def list_order_members(order_id: str, db: Session = Depends(get_db),
             "role": member.role, "pin_locked": member.pin_locked,
             "pin_failures": member.pin_failures, "teams": []})
         item["teams"].append({"team_id": team.id, "stage": team.stage,
-            "from_day": assignment.from_day, "to_day": assignment.to_day})
+            "role": assignment.role, "from_day": assignment.from_day,
+            "to_day": assignment.to_day})
     return {"members": list(members.values()), "count": len(members), "stub": False}
 
 
@@ -302,19 +303,24 @@ def create_order_member(payload: GenericPayload, db: Session = Depends(get_db),
         raise HTTPException(404, detail="Order not found")
     name = str(data.get("name", "")).strip()
     team = db.get(Team, data.get("team_id"))
+    role = str(data.get("role", "member")).strip().lower()
     if not name:
         raise HTTPException(422, detail="data.name is required")
     if not team or team.order_id != order.id:
         raise HTTPException(422, detail="data.team_id must be a team in the selected order")
+    if role not in {"member", "team_lead"}:
+        raise HTTPException(422, detail="data.role must be member or team_lead")
     member_id = str(data.get("member_id") or f"member-{uuid4().hex[:12]}").strip()
     if not member_id or db.get(Member, member_id):
         raise HTTPException(409, detail="That member ID already exists or is invalid")
     pin = _new_member_pin()
-    member = Member(id=member_id, name=name, pin_hash=hash_pin(pin), language="en", role="member",
+    member = Member(id=member_id, name=name, pin_hash=hash_pin(pin), language="en", role=role,
         consent_voice=False, pin_failures=0, pin_locked=False)
     db.add(member)
-    start_day = max(1, order.current_day + 1)
-    db.add(TeamMember(member_id=member_id, team_id=team.id, role="member",
+    # A member created during today's workday must get the selected team in
+    # voice verification immediately. Day 0 starts on workday 1.
+    start_day = max(1, order.current_day)
+    db.add(TeamMember(member_id=member_id, team_id=team.id, role=role,
         from_day=start_day, to_day=order.deadline_day, is_helper=False))
     db.add(MemberSkill(member_id=member_id, stage=team.stage, skill_level=1, defect_rate=0))
     db.add(Event(type="member_created", order_id=order.id,
@@ -322,7 +328,8 @@ def create_order_member(payload: GenericPayload, db: Session = Depends(get_db),
     append_ledger(db, "member_created", {"member_id": member_id, "team_id": team.id,
         "order_id": order.id, "actor": identity.get("sub")})
     db.commit()
-    return {"id": member_id, "name": name, "team_id": team.id, "stage": team.stage,
+    return {"id": member_id, "name": name, "role": role, "team_id": team.id, "stage": team.stage,
+        "from_day": start_day,
         "pin": pin, "pin_display_once": True, "stub": False}
 
 
