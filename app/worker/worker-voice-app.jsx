@@ -16,7 +16,7 @@ export default function WorkerVoiceApp() {
   const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState([]);
-  const chatEndRef = useRef(null);
+  const chatLogRef = useRef(null);
   const audioElementsRef = useRef([]);
   const [audioNeedsTap, setAudioNeedsTap] = useState(false);
 
@@ -28,7 +28,14 @@ export default function WorkerVoiceApp() {
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const chatLog = chatLogRef.current;
+    if (!chatLog) return;
+
+    // Keep the conversation panel following new messages without scrolling the whole page.
+    const distanceFromBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight;
+    if (distanceFromBottom < 120) {
+      chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: 'smooth' });
+    }
   }, [messages]);
 
   async function endSession() {
@@ -78,13 +85,29 @@ export default function WorkerVoiceApp() {
       const { Room, RoomEvent, Track } = await import('livekit-client');
       room = new Room({ adaptiveStream: true, dynacast: true });
       setAudioNeedsTap(false);
-      room.registerTextStreamHandler('lk.transcription', (reader, participantInfo) => {
-        reader.readAll().then((text) => {
-          const content = text.trim();
-          if (!content) return;
-          const speaker = participantInfo.identity === room.localParticipant.identity ? 'You' : 'Sakhi Sutra';
-          setMessages((current) => [...current, { id: `${Date.now()}-${Math.random()}`, speaker, content }]);
-        }).catch(() => {});
+      // LiveKit's converter combines interim/final transcription updates by segment ID.
+      // Upsert those segments so revisions to one utterance don't appear as repeated messages.
+      room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
+        const participantIdentity = participant?.identity || 'unknown';
+        const speaker = participantIdentity === room.localParticipant.identity ? 'You' : 'Sakhi Sutra';
+
+        setMessages((current) => {
+          let next = current;
+          for (const segment of segments) {
+            const content = segment.text.trim();
+            if (!content) continue;
+
+            const id = `transcription:${participantIdentity}:${segment.id}`;
+            if (next === current) next = [...current];
+            const existingIndex = next.findIndex((message) => message.id === id);
+            if (existingIndex === -1) {
+              next.push({ id, speaker, content });
+            } else if (next[existingIndex].content !== content) {
+              next[existingIndex] = { ...next[existingIndex], content };
+            }
+          }
+          return next;
+        });
       });
       room.on(RoomEvent.TrackSubscribed, (track) => {
         if (track.kind !== Track.Kind.Audio) return;
@@ -190,12 +213,11 @@ export default function WorkerVoiceApp() {
         {active && <button type="button" className="worker-audio-button" onClick={enableAssistantAudio}>{audioNeedsTap ? 'Enable assistant sound' : 'Enable or restore assistant sound'}</button>}
         {active && mode !== 'voice' && <section className="worker-chat" aria-label="Conversation">
           <h2>Chat</h2>
-          <div className="worker-chat-log" aria-live="polite" aria-relevant="additions text">
+          <div ref={chatLogRef} className="worker-chat-log" aria-live="polite" aria-relevant="additions text">
             {messages.length === 0 && <p className="worker-chat-empty">Messages and spoken replies will appear here. You can type your member ID and PIN when asked.</p>}
             {messages.map((message) => <article className={`worker-chat-message ${message.speaker === 'You' ? 'worker-chat-message-user' : ''}`} key={message.id}>
               <span>{message.speaker}</span><p>{message.content}</p>
             </article>)}
-            <div ref={chatEndRef} />
           </div>
           <form className="worker-chat-form" onSubmit={sendMessage}>
             <textarea aria-label="Type a message" placeholder="Type a message…" value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={2000} />
