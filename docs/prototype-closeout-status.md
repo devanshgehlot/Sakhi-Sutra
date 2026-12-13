@@ -9,7 +9,7 @@
 
 The core Sakhi Sutra workflow is implemented and demoable, but the complete prototype handoff is **not yet closed out end to end**. The owner reports successful use of the leader dashboard, staging voice flow, Recovery Agent proposal, worker voice-and-text PWA, leader review of voice submissions, settlement, ledger verification, and exports.
 
-Remaining closeout evidence includes the 30-case Voice Agent matrix, Recovery Agent live cases RA-12–RA-19, a fresh verified hours submission on a new day, buyer action persistence if required, full-order export reconciliation, field validation or a clearly stated research fallback, provider-retention review, and final deployment rehearsal. The synthetic earnings/non-lead/lockout staging fixtures were committed but not yet provisioned when this status was updated.
+Remaining closeout evidence includes the 30-case Voice Agent matrix (currently being run by a teammate), Recovery Agent live cases RA-12–RA-19, a fresh verified hours submission on a new day, buyer-action deployment and persistence verification, full-order export reconciliation, field validation or a clearly stated research fallback, provider-retention review, and final deployment rehearsal. The synthetic earnings/non-lead/lockout staging fixtures were committed but not yet provisioned when this status was updated.
 
 ## How the integrated prototype works
 

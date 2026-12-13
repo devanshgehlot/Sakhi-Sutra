@@ -1,6 +1,6 @@
 # Sakhi Sutra
 
-Prototype for an SHG order workflow. The repository contains the FastAPI backend, a static leader dashboard, Person 4's phone-flow, quality-check, reporting, and integration modules, plus a small buyer portal. The buyer portal's sample and delivery actions remain mock-only.
+Prototype for an SHG order workflow. The repository contains the FastAPI backend, a static leader dashboard, Person 4's phone-flow, quality-check, reporting, and integration modules, plus a buyer portal with backend-persisted sample and delivery milestones.
 
 ## Components
 
@@ -35,7 +35,7 @@ This is public hosting for a **controlled demo**, not a public self-service lead
 
 See `phone-experience/README.md`, `quality-check/README.md`, `exports/report_schema.md`, and `integration/README.md` for module-specific status and commands. The live backend smoke check is `python integration/live_smoke_test.py` with `SAKHI_API_BASE` and `SAKHI_API_KEY` set in the shell. Do not commit keys or place them in browser code.
 
-The buyer portal runs from the root Next.js app. Mock mode is the default. To enable real order reads, set server-only `SAKHI_API_BASE`, `SAKHI_API_KEY`, and `SAKHI_BUYER_LINKS` (a JSON object mapping long random link tokens to order IDs). Never use an order ID itself as the public token. The API key must stay server-side. Sample approval and delivery confirmation remain mock-only until backend routes exist.
+The buyer portal runs from the root Next.js app. Mock mode is the default. For real order reads and actions, set `NEXT_PUBLIC_USE_MOCK=false` and server-only `SAKHI_API_BASE`, `SAKHI_API_KEY`, and `SAKHI_BUYER_LINKS` (a JSON object mapping long random link tokens to order IDs). Never use an order ID itself as the public token. The API key must stay server-side. The leader first publishes a sample or requests delivery confirmation; the buyer link can then record approval or confirmation. See `docs/buyer-portal-deployment.md` for staging setup and limits.
 
 ## Recovery Agent
 
