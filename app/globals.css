@@ -33,4 +33,29 @@ h1 { margin-bottom: 6px; color: #174b3d; }
 .worker-button-stop { background: #9f2f2f; }
 .worker-status { margin: 16px 0 0; color: #52625a; text-align: center; }
 .worker-error { margin: 14px 0 0; color: #a12920; text-align: center; }
+.worker-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 22px 0 0; }
+.worker-mode button { min-height: 44px; border: 1px solid #cbd8d0; border-radius: 10px; background: #fff; color: #385247; cursor: pointer; font: inherit; }
+.worker-mode button.worker-mode-selected { border-color: #17614a; background: #eaf4ee; color: #155d48; font-weight: 700; }
+.worker-mode button:disabled { cursor: not-allowed; opacity: .6; }
+.worker-chat { margin-top: 28px; border: 1px solid #dce5df; border-radius: 16px; overflow: hidden; }
+.worker-chat h2 { margin: 0; padding: 15px 18px; border-bottom: 1px solid #e5ebe7; color: #174b3d; font-size: 1.05rem; }
+.worker-chat-log { display: flex; min-height: 220px; max-height: min(48vh, 440px); flex-direction: column; gap: 12px; overflow-y: auto; padding: 16px; background: #f8faf8; }
+.worker-chat-empty { margin: auto; max-width: 300px; color: #718078; text-align: center; line-height: 1.5; }
+.worker-chat-message { max-width: 88%; align-self: flex-start; padding: 10px 13px; border: 1px solid #e1e8e3; border-radius: 14px 14px 14px 4px; background: #fff; }
+.worker-chat-message-user { align-self: flex-end; border-color: #d5e9dc; border-radius: 14px 14px 4px 14px; background: #eaf4ee; }
+.worker-chat-message span { color: #63736b; font-size: .78rem; font-weight: 700; }
+.worker-chat-message p { margin: 4px 0 0; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+.worker-chat-form { display: flex; gap: 10px; padding: 12px; border-top: 1px solid #e5ebe7; background: #fff; }
+.worker-chat-form textarea { min-height: 48px; max-height: 120px; flex: 1; resize: vertical; padding: 12px; border: 1px solid #cbd8d0; border-radius: 10px; color: #202b27; font: inherit; }
+.worker-chat-form button { min-width: 72px; padding: 10px 14px; border: 0; border-radius: 10px; background: #17614a; color: #fff; cursor: pointer; font: inherit; font-weight: 700; }
+.worker-chat-form button:disabled { cursor: not-allowed; opacity: .5; }
+.worker-chat-note { margin: 0; padding: 0 14px 13px; color: #68776f; font-size: .78rem; line-height: 1.4; background: #fff; }
 .worker-footer { max-width: 560px; margin: 20px auto 0; color: #68776f; font-size: .84rem; text-align: center; }
+
+@media (max-width: 480px) {
+  .worker-screen { padding: 14px; }
+  .worker-brand { margin-bottom: 20px; }
+  .worker-card { padding: 20px 16px; border-radius: 18px; }
+  .worker-chat-log { min-height: 180px; max-height: 42vh; }
+  .worker-chat-form { align-items: flex-end; }
+}
