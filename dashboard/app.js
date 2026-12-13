@@ -12,6 +12,7 @@ const S = {
   voiceSession: "",     // member session token from the vote booth (X-Voice-Session)
   voiceConsentToken: "", // short-lived consent token used at member verification
   voiceMember: "",
+  includeTestDisputes: false,
   orderId: "",
   orders: [],
   memberCredentialNotice: null,
@@ -67,7 +68,11 @@ async function api(method, path, body, options = {}) {
   const headers = {};
   if (options.voice) {
     if (S.voiceSession) headers["X-Voice-Session"] = S.voiceSession;
-  } else if (S.session) {
+  }
+  // Voice consent/verification is still protected by the service API auth.
+  // A signed leader session is accepted for the dashboard flow and must
+  // accompany the new member session once it exists.
+  if (S.session) {
     headers["X-Sakhi-Session"] = S.session;
   }
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -580,15 +585,16 @@ async function todayView() {
 }
 
 async function disputesView() {
-  const result = await api("GET", `/api/disputes?order_id=${encodeURIComponent(S.orderId)}`);
+  const result = await api("GET", `/api/disputes?order_id=${encodeURIComponent(S.orderId)}&include_test=${S.includeTestDisputes}`);
   const disputes = [...(result.disputes || [])].sort((a, b) =>
     Number(a.status !== "open") - Number(b.status !== "open"));
   const openCount = disputes.filter((item) => item.status === "open").length;
   return `<h1>Disputes</h1>
     <p class="lead">${openCount} open · ${disputes.length - openCount} resolved. Review the member’s concern and record the outcome before resolving it.</p>
+    <div class="row dispute-toolbar"><button class="small-btn" data-action="toggle-test-disputes" type="button">${S.includeTestDisputes ? "Hide test records" : `Show test records${result.test_records_hidden ? ` (${result.test_records_hidden} hidden)` : ""}`}</button><span class="muted small">Lyzr/staging test-member disputes are hidden from the operational list by default.</span></div>
     ${disputes.length ? disputes.map((item) => `<article class="card dispute-card${item.status === "open" ? " dispute-open" : ""}">
       <div class="row spread"><div><p class="eyebrow">Member dispute · <code>${esc(item.id)}</code></p><h2>${esc(item.member_name || "Member")}</h2><p class="muted small">Member ID: <code>${esc(item.member_id || "unavailable")}</code></p></div><span class="badge ${item.status === "open" ? "urgent" : "ok"}">${esc(item.status)}</span></div>
-      <div class="dispute-concern"><strong>Member’s concern</strong><p>${esc(item.description || "No explanation was included. Follow up with the member to understand the concern before resolving it.")}</p></div>
+      <div class="dispute-concern"><strong>Member’s concern</strong><p>${esc(item.description || "No explanation was captured when this dispute was submitted. Contact the member and record their explanation before resolving it.")}</p></div>
       <p class="muted small">Order <code>${esc(item.order_id)}</code>${item.payout_line_id ? ` · payout line <code>${esc(item.payout_line_id)}</code>` : " · No payout line attached"}</p>
       ${item.status === "open" ? `<button class="primary" data-action="resolve-dispute" data-id="${esc(item.id)}" data-payout="${item.payout_line_id ? "true" : "false"}" type="button">Mark resolved</button>` : `<p class="muted small">Resolved. ${item.payout_line_id ? "The related payout remains paused and must be reviewed in Settlement." : ""}</p>`}
     </article>`).join("") : `<div class="card muted">No disputes have been reported for this order.</div>`}`;
@@ -919,6 +925,11 @@ const handlers = {
     if (!confirm(`Mark this dispute resolved after recording the outcome with the member?${impact}`)) return;
     const result = await run("Resolve dispute", () => api("POST", `/api/disputes/${encodeURIComponent(el.dataset.id)}/resolve`, {}));
     if (result) { toast(result.payout_review_required ? "Dispute resolved; review the paused payout in Settlement." : "Dispute resolved."); go("disputes"); }
+  },
+
+  async "toggle-test-disputes"() {
+    S.includeTestDisputes = !S.includeTestDisputes;
+    await go("disputes");
   },
 
   async "evaluate-offer"() {

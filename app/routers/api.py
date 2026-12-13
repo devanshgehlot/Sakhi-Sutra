@@ -1492,7 +1492,8 @@ def dispute(payload: GenericPayload, db: Session = Depends(get_db),
 
 
 @router.get("/disputes")
-def list_disputes(order_id: str, status: str | None = None, db: Session = Depends(get_db),
+def list_disputes(order_id: str, status: str | None = None, include_test: bool = False,
+                  db: Session = Depends(get_db),
                   identity: dict = Depends(require_roles("leader"))):
     if not db.get(Order, order_id):
         raise HTTPException(404, detail="Order not found")
@@ -1500,11 +1501,25 @@ def list_disputes(order_id: str, status: str | None = None, db: Session = Depend
     if status in {"open", "resolved"}:
         query = query.filter_by(status=status)
     rows = query.order_by(Dispute.id.desc()).all()
-    return {"disputes": [{"id": row.id, "order_id": row.order_id,
-        "member_id": row.member_id,
-        "member_name": db.get(Member, row.member_id).name if row.member_id and db.get(Member, row.member_id) else None,
-        "payout_line_id": row.payout_line_id, "description": row.voice_note,
-        "status": row.status} for row in rows], "count": len(rows), "stub": False}
+    disputes = []
+    test_records_hidden = 0
+    for row in rows:
+        member = db.get(Member, row.member_id) if row.member_id else None
+        member_name = member.name if member else None
+        member_id = (row.member_id or "").lower()
+        name = (member_name or "").lower()
+        is_test_record = (member_id.startswith(("lyzr-staging-", "lyzr-eval-"))
+                          or "lyzr integration test" in name
+                          or "lyzr earnings evaluation" in name)
+        if is_test_record and not include_test:
+            test_records_hidden += 1
+            continue
+        disputes.append({"id": row.id, "order_id": row.order_id,
+            "member_id": row.member_id, "member_name": member_name,
+            "payout_line_id": row.payout_line_id, "description": row.voice_note,
+            "status": row.status, "test_record": is_test_record})
+    return {"disputes": disputes, "count": len(disputes),
+            "test_records_hidden": test_records_hidden, "stub": False}
 
 
 @router.post("/disputes/{dispute_id}/resolve")

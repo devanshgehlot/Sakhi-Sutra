@@ -74,7 +74,8 @@ class ReportCountRequest(BaseModel):
 
 class DisputeRequest(BaseModel):
     member_id: str
-    note: str | None = None
+    note: str = Field(min_length=1, max_length=1000,
+                      description="Member's explanation of the concern. Ask for a short description before opening the dispute.")
 
 
 class CallbackRequest(BaseModel):
@@ -390,12 +391,15 @@ def open_dispute(payload: DisputeRequest, member: Member = Depends(_session_memb
                  db: Session = Depends(get_db)):
     if payload.member_id != member.id:
         raise HTTPException(403, detail="A member can only dispute her own record")
+    note = payload.note.strip()
+    if not note:
+        raise HTTPException(422, detail="Ask the member what the concern is, then include a short explanation")
     dispute_id = str(uuid4())
     team_row = db.query(TeamMember).filter_by(member_id=member.id).first()
     team = db.get(Team, team_row.team_id) if team_row else None
     db.add(Dispute(id=dispute_id, member_id=member.id,
                    order_id=team.order_id if team else None, payout_line_id=None,
-                   voice_note=payload.note or "", status="open"))
+                   voice_note=note, status="open"))
     db.add(Event(type="dispute_opened", order_id=team.order_id if team else None,
                  payload={"dispute_id": dispute_id, "member_id": member.id}))
     _append_ledger(db, "dispute_opened", {"dispute_id": dispute_id,

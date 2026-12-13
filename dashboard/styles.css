@@ -159,6 +159,7 @@ button.small-btn { padding: 4px 10px; font-size: 13px; }
 .request-evidence .hours-flags { flex-basis: 100%; margin: 0; color: var(--warn); }
 .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
 .dispute-card.dispute-open { border-left: 4px solid var(--danger); }
+.dispute-toolbar { margin: 0 0 12px; align-items: center; }
 .dispute-card .dispute-concern { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .dispute-card .dispute-concern p { margin: 6px 0 0; white-space: pre-wrap; }
 .recovery-evidence { margin-top: 8px; }
