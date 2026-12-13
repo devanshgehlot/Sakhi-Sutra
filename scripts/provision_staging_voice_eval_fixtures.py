@@ -54,19 +54,6 @@ def main() -> int:
         if not db.get(Member, primary_id) or not db.get(Order, order_id) or not db.get(Team, team_id):
             parser.error("run scripts/provision_staging_voice_member.py first")
 
-        # Keep positive earnings fixtures on a separate account so existing
-        # primary-member entries and real evaluation results remain untouched.
-        if not db.get(Attendance, "lyzr-staging-eval-attendance"):
-            db.add(Attendance(id="lyzr-staging-eval-attendance", member_id=earnings_id,
-                              team_id=team_id, day=12, hours=450,
-                              source="synthetic_evaluation_fixture", status="approved",
-                              flags={"synthetic": True}))
-        if not db.get(Payout, "lyzr-staging-eval-payout"):
-            db.add(Payout(id="lyzr-staging-eval-payout", member_id=earnings_id,
-                          wage_run="zz-lyzr-staging-evaluation", gross=5000,
-                          retention=250, liability=0, net=4750, surplus_share=250,
-                          status="approved"))
-
         for member_id, name, role in (
             (regular_id, "Lyzr Evaluation Member", "member"),
             (lockout_id, "Lyzr Lockout Evaluation", "member"),
@@ -92,6 +79,25 @@ def main() -> int:
                     member_id=member_id, team_id=team_id).first():
                 db.add(TeamMember(member_id=member_id, team_id=team_id, role="member",
                                   from_day=1, to_day=12, is_helper=False))
+
+        # Materialize all referenced members and team assignments before
+        # creating dependent earnings rows. SQLAlchemy may otherwise flush
+        # Attendance before the new Member because the FK dependency is not
+        # represented as an ORM relationship.
+        db.flush()
+
+        # Keep positive earnings fixtures on a separate account so existing
+        # primary-member entries and real evaluation results remain untouched.
+        if not db.get(Attendance, "lyzr-staging-eval-attendance"):
+            db.add(Attendance(id="lyzr-staging-eval-attendance", member_id=earnings_id,
+                              team_id=team_id, day=12, hours=450,
+                              source="synthetic_evaluation_fixture", status="approved",
+                              flags={"synthetic": True}))
+        if not db.get(Payout, "lyzr-staging-eval-payout"):
+            db.add(Payout(id="lyzr-staging-eval-payout", member_id=earnings_id,
+                          wage_run="zz-lyzr-staging-evaluation", gross=5000,
+                          retention=250, liability=0, net=4750, surplus_share=250,
+                          status="approved"))
 
         db.commit()
     except Exception:
