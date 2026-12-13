@@ -20,8 +20,9 @@ Save and manually deploy/restart the Next.js service. These settings are server 
 Run locally in PowerShell. Keep the generated token private and do not paste it into chat or commit it:
 
 ```powershell
-$randomBytes = [byte[]]::new(32)
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($randomBytes)
+$randomBytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
 $buyerToken = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 $links = @{}
 $links[$buyerToken] = 'lyzr-staging-test-order'
