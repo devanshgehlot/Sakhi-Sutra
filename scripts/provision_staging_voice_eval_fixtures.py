@@ -46,6 +46,7 @@ def main() -> int:
     team_id = "team-staging-cutting"
     regular_id = "lyzr-staging-voice-member-002"
     lockout_id = "lyzr-staging-lockout-001"
+    earnings_id = "lyzr-staging-earnings-001"
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     generated: dict[str, str] = {}
@@ -53,16 +54,15 @@ def main() -> int:
         if not db.get(Member, primary_id) or not db.get(Order, order_id) or not db.get(Team, team_id):
             parser.error("run scripts/provision_staging_voice_member.py first")
 
-        # A committed, clearly synthetic sample makes my_hours, my_earnings,
-        # and payout_status return useful prepared messages. It is not a real
-        # wage record and lives only in the isolated staging database.
+        # Keep positive earnings fixtures on a separate account so existing
+        # primary-member entries and real evaluation results remain untouched.
         if not db.get(Attendance, "lyzr-staging-eval-attendance"):
-            db.add(Attendance(id="lyzr-staging-eval-attendance", member_id=primary_id,
+            db.add(Attendance(id="lyzr-staging-eval-attendance", member_id=earnings_id,
                               team_id=team_id, day=12, hours=450,
                               source="synthetic_evaluation_fixture", status="approved",
                               flags={"synthetic": True}))
         if not db.get(Payout, "lyzr-staging-eval-payout"):
-            db.add(Payout(id="lyzr-staging-eval-payout", member_id=primary_id,
+            db.add(Payout(id="lyzr-staging-eval-payout", member_id=earnings_id,
                           wage_run="zz-lyzr-staging-evaluation", gross=5000,
                           retention=250, liability=0, net=4750, surplus_share=250,
                           status="approved"))
@@ -70,6 +70,7 @@ def main() -> int:
         for member_id, name, role in (
             (regular_id, "Lyzr Evaluation Member", "member"),
             (lockout_id, "Lyzr Lockout Evaluation", "member"),
+            (earnings_id, "Lyzr Earnings Evaluation", "member"),
         ):
             member = db.get(Member, member_id)
             if member is None:
@@ -100,10 +101,11 @@ def main() -> int:
         db.close()
 
     print("Synthetic evaluation fixtures are ready in staging only.")
-    print("The primary test member has 4.5 approved synthetic hours on day 12.")
-    print("Its synthetic approved payout returns Rs 5,000 earnings and Rs 4,750 last payout.")
+    print("The earnings test member has 4.5 approved synthetic hours and an approved synthetic payout.")
+    print("Expected synthetic earnings: Rs 5,000; expected last payout: Rs 4,750.")
     print(f"Regular-member test ID: {regular_id}")
     print(f"Lockout test ID: {lockout_id}")
+    print(f"Earnings test ID: {earnings_id}")
     if generated:
         print("New/rotated PINs (shown once; do not save in the repository):")
         for member_id, pin in generated.items():
