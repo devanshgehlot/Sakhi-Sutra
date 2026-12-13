@@ -6,6 +6,7 @@ Prototype for an SHG order workflow. The repository contains the FastAPI backend
 
 - `app/`: FastAPI service, SQLAlchemy models, order workflows, authenticated voice routes, risk calculations, and optional Lyzr recovery proposals.
 - `dashboard/`: dependency-free leader dashboard. It calls the API directly; the service API key is held in browser memory, so use only for controlled demos.
+- `render-dashboard.yaml`: optional public static hosting for the leader dashboard. It contains no backend secret; the operator enters the service API key in the browser for a controlled demo.
 - `/worker`: installable phone web app that starts the configured Lyzr Voice Agent through a server-side session broker. Configure and deploy it using `render-worker.yaml` and `docs/worker-voice-pwa.md`.
 - `phone-experience/`, `quality-check/`, `exports/`, `integration/`: Person 4 modules that call or model the backend contract. Field interview materials, photo-evaluation assets, and the sample-data report builder described by the Person 4 branch README were not included in that branch.
 - `docs/`: backend API contract, Recovery Agent instructions, and evaluation results.
@@ -23,6 +24,12 @@ Prototype for an SHG order workflow. The repository contains the FastAPI backend
 Start the backend with `SAKHI_CORS_ORIGINS` including `http://127.0.0.1:8080`. In another PowerShell window, run `python -m http.server 8080 --bind 127.0.0.1` from `dashboard/`, then open `http://127.0.0.1:8080`.
 
 The dashboard includes a Today queue backed by `GET /api/orders/{order_id}/today?limit=5`. It uses backend-provided actions for pending attendance, count, recovery, and callback items.
+
+## Publish a judge-demo dashboard
+
+Create a Render Blueprint using `render-dashboard.yaml` as its Blueprint path. It publishes only the static `dashboard/` files at a public `onrender.com` URL; it does not deploy another backend. The deployed dashboard defaults to the staging API, and `render-staging.yaml` includes the dashboard origin in CORS. After creating the static site, confirm the exact generated origin matches that CORS entry; if Render assigns a different hostname, add that exact origin to `SAKHI_CORS_ORIGINS` on the staging API service and redeploy it.
+
+This is public hosting for a **controlled demo**, not a public self-service leader system. The dashboard requires the staging service API key to sign in, and anyone given that key can perform leader actions. Do not put the key in the repository, a URL, screenshots, or a public agent. For a judge presentation, the operator should enter the key privately on the demo device. If judges need independent interactive access, add a server-side authenticated proxy with individual accounts before sharing access; do not distribute the service key.
 
 ## Person 4 modules
 

@@ -1,0 +1,23 @@
+# Public static hosting for the leader dashboard.
+# The dashboard asks its operator to enter the API key; no key is bundled here.
+services:
+  - type: web
+    name: sakhi-sutra-leader-dashboard
+    runtime: static
+    branch: Devansh
+    autoDeploy: false
+    buildCommand: "true"
+    staticPublishPath: ./dashboard
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Cache-Control
+        value: no-cache

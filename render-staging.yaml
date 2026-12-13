@@ -19,7 +19,7 @@ services:
       - key: SAKHI_PUBLIC_BASE_URL
         value: https://sakhi-sutra-api-staging.onrender.com
       - key: SAKHI_CORS_ORIGINS
-        value: http://127.0.0.1:8080,http://localhost:8080
+        value: http://127.0.0.1:8080,http://localhost:8080,https://sakhi-sutra-leader-dashboard.onrender.com
 
 databases:
   - name: sakhi-sutra-staging-db

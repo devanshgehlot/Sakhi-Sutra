@@ -5,7 +5,9 @@
 "use strict";
 
 const S = {
-  base: "http://127.0.0.1:8000",
+  base: ["localhost", "127.0.0.1"].includes(location.hostname)
+    ? "http://127.0.0.1:8000"
+    : "https://sakhi-sutra-api-staging.onrender.com",
   apiKey: "",
   session: "",          // leader session token (X-Sakhi-Session)
   voiceSession: "",     // member session token from the vote booth (X-Voice-Session)
