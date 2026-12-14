@@ -1,60 +1,45 @@
-# Leader dashboard (Person 3)
+# Sakhi Sutra leader dashboard
 
-A static, dependency-free web app for the group leader. It runs in any browser,
-with no build step and no external scripts or fonts.
+The dashboard is a static, dependency-free web interface for leaders. It uses the FastAPI backend as the source of truth and can be hosted as a public Render Static Site. Public hosting does not make leader actions public: sign-in requires the username and password configured on the API service.
+
+## Sign in and security
+
+The dashboard calls `POST /api/auth/dashboard-leader` with the leader’s credentials. The API returns a signed, short-lived leader session. The browser does not need or receive the backend service API key, API URL, or a manually entered order ID. After sign-in, the dashboard loads available orders and opens the Requests inbox. Choose the active order from the header selector.
+
+The session is held in page memory. Refreshing the browser signs out; sign in again. Configure `SAKHI_LEADER_USERNAME` and `SAKHI_LEADER_PASSWORD` as private environment variables on the API web service. Do not commit credentials or expose the service API key in frontend code or `NEXT_PUBLIC_*` settings.
 
 ## Screens
 
-| Screen | What it does | API |
-|---|---|---|
-| Quote | Costing, offer evaluation, loss warning, price-override vote, accept | `/api/orders/{id}`, `/offer`, `/offer/accept`, `/votes` |
-| Cash flow | Balance chart and schedule for terms A or B, with funding gaps | `/cashflow?terms=` |
-| Rules vote | Propose a preset by vote, apply and lock after it passes | `/votes`, `PUT /rules`, `/rules/lock` |
-| Allocation | Proposed teams with scores, approve, or override with a reason | `/teams/form`, `/teams/approve` |
-| Today | Leader decision queue, capped at five, with the backend's own actions | `/today?limit=5` |
-| Order health | Daily targets, team risk, delivery record and rates | `/targets`, `/risk`, `/reliability` |
-| Fairness ledger | Ledger integrity and value received in the current draft | `/ledger/verify`, `/settlement/draft` |
-| Settlement | Draft the group payout, approve by vote, show payout lines | `/settlement/draft`, `/settlement/approve` |
-| Voice API preview | Directly tests consent, PIN verification, and prepared voice messages. The conversational Lyzr Voice Agent runs separately in Lyzr Studio; use the same API origin here and in its tools to review its submissions in Today. | `/voice/consent`, `/voice/verify`, `/voice/message` |
+| Screen | Purpose |
+|---|---|
+| Requests inbox | Review and approve/reject reported hours and team counts, handle callback requests, and review recovery proposals. |
+| Disputes | Read member concerns and mark them resolved after agreeing and recording the outcome. |
+| Members & PINs | Create a member account assigned to a team, show its generated PIN once, reset a PIN, or unlock an account after failed attempts. |
+| Quote | Review order costing and evaluate/accept a buyer offer, with below-floor offers requiring the configured approval flow. |
+| Cash flow | Review projected balances and funding gaps for payment terms A or B. |
+| Rules vote | Propose a rules preset, collect member and leader votes, and lock rules after the vote passes. |
+| Allocation | Review team assignments and scoring components, approve the proposal, or record an override and reason. |
+| Quality checks | Record leader-reviewed sample results and review their history. Photo analysis is not automated. |
+| Call log | Review persisted voice event metadata and outcomes. Audio and full call transcripts are not stored by this prototype. |
+| Order health | Review daily targets, team risk, reliability measures, and record delivery timing. |
+| Settlement | Draft the payout calculation, open a payout vote, and approve the settlement after required rules and quorum checks. No money is transferred. |
 
-Top bar: Simulate day (scenario S1), Export Excel, Export PDF.
-
-The export buttons download Excel or PDF from the API. The leader must first
-draft a settlement; report GET is read-only and returns a conflict if no saved
-wage run exists. Figures come from saved settlement and payout records, with
-unavailable inputs left marked as unavailable by the report builder.
-
-## Votes
-
-Votes need the leader's own cast plus two members. The leader casts with the
-leader session ("Leader votes yes"). Members cast with their own PIN in the
-vote booth, which calls `/voice/verify` and then `/votes/{id}/cast`. The
-dashboard never casts a member's vote on their behalf.
+The header provides order refresh, PDF/Excel exports, and the demo-day simulation action. The order selector changes the selected order; it does not create orders.
 
 ## Run locally
 
-1. Start the API from the repo root: `uvicorn app.main:app --reload`, with
-   `CORS_ORIGINS=http://127.0.0.1:8080` set in the environment.
-2. Serve this folder: `python -m http.server 8080 --bind 127.0.0.1` from `dashboard/`.
-3. Open `http://127.0.0.1:8080`, set the API base URL and service API key, then sign in.
-4. Use Settings-free demo reset from the Connect screen to start over at day 0.
+1. Start the FastAPI backend from the repository root. Configure `SAKHI_CORS_ORIGINS` to include `http://127.0.0.1:8080` and configure local leader credentials (`SAKHI_LEADER_USERNAME` and `SAKHI_LEADER_PASSWORD`).
+2. In another PowerShell window, serve this folder:
 
-Sessions and the API key live in page memory only. A reload asks you to sign in again.
+   ```powershell
+   Set-Location "D:\Coding god\Sakhi_Sutra\dashboard"
+   python -m http.server 8080 --bind 127.0.0.1
+   ```
 
-## Deployment notes
+3. Open `http://127.0.0.1:8080` and sign in with the configured leader credentials.
 
-- Add the dashboard's exact origin to `CORS_ORIGINS` on the API service.
-- The service API key is entered in the browser, which conflicts with the
-  Render guidance not to expose it there. Before any public use, put a small
-  server-side proxy in front of the API that holds the key, or move to a
-  short-lived dashboard token issued by the backend.
-- Demo PINs and the reset route are prototype-only (see the root README).
+For environment setup, Render deployment, CORS, and operational guidance, see [`../docs/leader-dashboard-setup.md`](../docs/leader-dashboard-setup.md).
 
-## Known limits
+## Demo and data boundaries
 
-- Historical entitlement shares are not recorded, so fairness debt is neutral.
-  The fairness screen says so instead of inventing numbers.
-- Allocation shows the scoring components the backend returns. Plain-language
-  reasons come from the AI & Voice lead's explanation layer and are not wired yet.
-- The risk panel reads the backend risk route; it is a prototype dashboard view and does not apply recovery actions.
-- Custom cash-flow schedules are not yet editable in the UI; the preset terms A and B are.
+Use staging or local demo data. The dashboard can approve or reject requests, modify team allocation, resolve disputes, and create settlement records. Reset and tamper functions affect demo state and should not be used on production data. See the root [README](../README.md) and [prototype closeout status](../docs/prototype-closeout-status.md) for architecture, limitations, and verification notes.
