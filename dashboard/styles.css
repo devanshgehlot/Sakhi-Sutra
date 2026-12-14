@@ -103,6 +103,13 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--lin
 th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .table-wrap { overflow-x: auto; }
+.score-breakdown { display: flex; flex-wrap: wrap; gap: 6px; min-width: 300px; }
+.score-item { display: inline-flex; align-items: baseline; gap: 4px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font-size: 12px; white-space: nowrap; }
+.score-label { color: var(--muted); }
+.allocation-override-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0; }
+.allocation-override { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.allocation-override h3 { margin-top: 0; }
+.allocation-override label span { font-weight: 400; }
 
 label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
 input, select, textarea {

@@ -2,7 +2,7 @@
 
 **Updated:** 14 December 2026
 
-The project has an end-to-end prototype across a FastAPI backend, a public leader dashboard, a buyer portal, an installable worker voice PWA, and Lyzr agents for voice interaction and recovery suggestions. The owner reports the Voice Agent test cases passed and reports exercising the main dashboard workflows. These are owner-reported results, not independent reproduction or field validation.
+The project has an end-to-end prototype across a FastAPI backend, a public leader dashboard, a buyer portal, an installable worker voice PWA, and Lyzr agents for voice interaction and recovery suggestions. The owner reports that all 30 Voice Agent cases passed and recalls testing all 20 Recovery Agent cases. The matrices use `PASS_REPORTED` for cases without attached, case-specific evidence. These are team-reported results, not independent reproduction or field validation.
 
 ## Just implemented
 
@@ -20,7 +20,7 @@ The new code requires leader credentials on the staging API and manual deploymen
 
 ## Remaining project closeout
 
-- Synchronize the teammate's Voice Agent evaluation evidence into `docs/voice-agent-evaluation.csv`; owner reports all cases passed.
+- Attach sanitized evaluation evidence where available. Confirm VA-28 was actually exercised or mark it out of scope if keypad calling was not tested.
 - Conduct and document SHG leader field feedback if available; otherwise state clearly that participant validation was not done.
 - Rehearse the final worker-to-leader-to-settlement sequence and reconcile a fresh PDF/Excel export.
 - Finish the project handoff and demo recording.

@@ -64,6 +64,24 @@ function pretty(value) {
   return String(value);
 }
 
+function scoreBreakdown(components) {
+  if (!components || typeof components !== "object") return '<span class="muted">No score details</span>';
+  const labels = {
+    skill: "Skill match",
+    availability: "Availability",
+    quality: "Quality",
+    fairness_debt: "Fairness adjustment",
+    fairness_history_available: "Historical fairness data",
+  };
+  return `<div class="score-breakdown">${Object.entries(components).map(([key, value]) => {
+    const label = labels[key] || key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const display = key === "fairness_history_available"
+      ? (value ? "Available" : "Not available")
+      : (key === "fairness_debt" ? Number(value).toLocaleString("en-IN") : `${esc(value)}${typeof value === "number" ? "/100" : ""}`);
+    return `<span class="score-item"><span class="score-label">${esc(label)}</span><strong>${display}</strong></span>`;
+  }).join("")}</div>`;
+}
+
 async function api(method, path, body, options = {}) {
   const headers = {};
   if (options.voice) {
@@ -448,7 +466,7 @@ function allocationView() {
     const scores = (t.score_components || []).map((s) => `
       <tr><td class="mono">${esc(s.member_id)}</td>
           <td class="num">${esc(s.score ?? "n/a")}</td>
-          <td class="small">${esc(pretty(s.components ?? s))}</td></tr>`).join("");
+          <td>${scoreBreakdown(s.components ?? s)}</td></tr>`).join("");
     return `
     <div class="card">
       <h2>${esc(t.stage)} <span class="muted small mono">${esc(t.team_id || "")}</span></h2>
@@ -465,6 +483,17 @@ function allocationView() {
     </div>`;
   }).join("");
 
+  const overrideCards = p.teams.map((t, index) => `
+    <section class="allocation-override" data-override-stage>
+      <h3>${esc(t.stage)} <span class="muted small">(${esc(t.team_id || "")})</span></h3>
+      <label>Working members <span class="muted">Enter member IDs separated by commas.</span>
+        <input data-override-members="${index}" value="${esc((t.members || []).join(", "))}" placeholder="e.g. 1, 2, 3">
+      </label>
+      <label>Bench helpers <span class="muted">Enter available helper IDs separated by commas, or leave blank.</span>
+        <input data-override-bench="${index}" value="${esc((t.bench || []).join(", "))}" placeholder="e.g. 5, 6">
+      </label>
+    </section>`).join("");
+
   return `
   <h1>Allocation</h1>
   <p class="lead">Proposal <span class="mono">${esc(p.proposal_id)}</span> · historical entitlement shares are not recorded yet, so fairness debt is neutral.</p>
@@ -475,8 +504,8 @@ function allocationView() {
       <button class="primary" data-action="approve-teams" type="button">Approve proposed teams</button>
     </div>
     <h3>Override</h3>
-    <p class="muted small">Edit the teams JSON below and give a reason. Overrides are recorded in the ledger.</p>
-    <label>Teams JSON<textarea id="teams-json">${esc(JSON.stringify(p.teams.map((t) => ({ stage: t.stage, team_id: t.team_id, members: t.members, bench: t.bench })), null, 2))}</textarea></label>
+    <p class="muted small">Edit member assignments by stage. Separate IDs with commas. Overrides are recorded in the ledger.</p>
+    <div class="allocation-override-grid">${overrideCards}</div>
     <label>Reason (required)<input id="teams-reason" placeholder="Why override the proposal?"></label>
     <button data-action="approve-teams-override" type="button">Approve with override</button>
   </div>`;
@@ -976,6 +1005,11 @@ const handlers = {
     const member = $("#booth-member").value.trim();
     const pin = $("#booth-pin").value.trim();
     if (!$("#booth-consent")?.checked) { toast("Please confirm consent before entering member details.", true); return; }
+    // A failed attempt or a switch to another ID must not reuse an earlier
+    // member session from this vote booth.
+    S.voiceSession = "";
+    S.voiceMember = "";
+    S.voiceConsentToken = "";
     const consent = await run("Record consent", () => api("POST", "/voice/consent", { accepted: true, language: "en" }));
     if (!consent) return;
     S.voiceConsentToken = consent.consent_token;
@@ -1091,9 +1125,18 @@ const handlers = {
     if (!S.proposal) return;
     const reason = $("#teams-reason").value.trim();
     if (!reason) { toast("Give a reason for the override.", true); return; }
-    let teams;
-    try { teams = JSON.parse($("#teams-json").value); }
-    catch (_) { toast("Teams JSON is not valid.", true); return; }
+    const teams = S.proposal.teams.map((team, index) => {
+      const parseIds = (selector) => ($(selector)?.value || "").split(",").map((id) => id.trim()).filter(Boolean);
+      return {
+        stage: team.stage,
+        team_id: team.team_id,
+        members: parseIds(`[data-override-members="${index}"]`),
+        bench: parseIds(`[data-override-bench="${index}"]`),
+      };
+    });
+    if (teams.some((team) => !team.members.length)) {
+      toast("Each stage needs at least one working member.", true); return;
+    }
     const res = await run("Approve override", () => api("POST", `/api/orders/${S.orderId}/teams/approve`,
       { data: { proposal_id: S.proposal.proposal_id, teams, reason } }));
     if (res) { toast("Override approved and recorded."); S.proposal = null; go("allocation"); }

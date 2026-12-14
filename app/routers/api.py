@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 
 from app.database import get_db
 from app.config import settings
-from app.dependencies import require_api_key, require_identity, require_roles
+from app.dependencies import require_api_key, require_identity, require_roles, require_vote_identity
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
@@ -532,7 +532,7 @@ def create_vote(payload: GenericPayload, db: Session = Depends(get_db),
 
 @router.post("/votes/{vote_id}/cast")
 def cast_vote(vote_id: str, payload: GenericPayload, db: Session = Depends(get_db),
-              identity: dict = Depends(require_identity)):
+              identity: dict = Depends(require_vote_identity)):
     vote = db.get(Vote, vote_id)
     if not vote:
         raise HTTPException(404, detail="Vote not found")
