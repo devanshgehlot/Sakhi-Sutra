@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_api_key
 from app.models import (AccessLog, Attendance, CallLog, DailyTarget, Dispute, Event, Member,
-                        Order, Payout, Team, TeamEntry, TeamMember, VoiceMessage)
+                        MemberPrivacyState, Order, Payout, PrivacyRequest, Team, TeamEntry,
+                        TeamMember, VoiceMessage)
 from app.routers.voice_security import issue_session, read_session, read_session_claims, verify_pin
 
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
@@ -80,6 +81,12 @@ class DisputeRequest(BaseModel):
 
 class CallbackRequest(BaseModel):
     member_id: str
+
+
+class PrivacyRequestCreate(BaseModel):
+    request_type: Literal["access", "correction", "withdrawal", "erasure", "grievance"]
+    details: str | None = Field(default=None, max_length=500,
+                                description="Optional short explanation. Do not include PINs or secrets.")
 
 
 class ConsentResponse(BaseModel):
@@ -169,6 +176,10 @@ def _session_member(x_voice_session: str | None = Depends(voice_session_header),
     member = db.get(Member, member_id) if member_id else None
     if not member:
         raise HTTPException(401, detail="Verify your member ID and PIN before continuing")
+    privacy = db.get(MemberPrivacyState, member.id)
+    if member.role == "inactive" or (privacy and privacy.status in {
+            "voice_withdrawn", "withdrawal_pending", "erasure_pending", "redacted"}):
+        raise HTTPException(403, detail="Member access is paused. Contact your leader to review your privacy request.")
     return member
 
 
@@ -210,6 +221,9 @@ def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
         _log(db, None, "en", "verify", "unknown_member")
         db.commit()
         raise HTTPException(401, detail="We could not verify those details. Please ask your leader for help.")
+    privacy = db.get(MemberPrivacyState, member.id)
+    if member.role == "inactive" or (privacy and privacy.status in {"erasure_pending", "redacted"}):
+        raise HTTPException(403, detail="This member account is inactive or has an erasure request under review. Contact your leader.")
     if member.pin_locked:
         _log(db, member.id, member.language, "verify", "locked")
         db.commit()
@@ -225,6 +239,11 @@ def verify(payload: VerifyRequest, db: Session = Depends(get_db)):
             raise HTTPException(423, detail="Your PIN is locked after three failed tries. Your leader will call you.")
         raise HTTPException(401, detail=f"PIN was not verified. Attempts remaining: {3 - member.pin_failures}.")
     member.pin_failures = 0
+    if privacy and privacy.status in {"voice_withdrawn", "withdrawal_pending"}:
+        privacy.status = "active"
+    elif not privacy:
+        privacy = MemberPrivacyState(member_id=member.id, status="active")
+        db.add(privacy)
     consent_row.member_id = member.id
     consent_row.outcome = "consent_accepted_and_verified"
     member.consent_voice = True
@@ -265,6 +284,93 @@ def message(member_id: str, topic: str, language: str = "en",
     db.commit()
     return {"member_id": member.id, "topic": topic, "language": language,
             "text": text, "ready_to_speak": True, "stub": False}
+
+
+@router.get("/privacy/data", operation_id="get_my_privacy_data",
+            summary="Access your stored member data")
+def get_my_privacy_data(member: Member = Depends(_session_member), db: Session = Depends(get_db)):
+    """Return self-only data; secrets such as PIN hashes and session tokens are never returned."""
+    assignments = db.query(TeamMember).filter_by(member_id=member.id).all()
+    attendance = db.query(Attendance).filter_by(member_id=member.id).all()
+    payouts = db.query(Payout).filter_by(member_id=member.id).all()
+    disputes = db.query(Dispute).filter_by(member_id=member.id).all()
+    calls = db.query(CallLog).filter_by(member_id=member.id).all()
+    entries = db.query(TeamEntry).join(Team, TeamEntry.team_id == Team.id).filter(
+        TeamEntry.reported_by == member.id).all()
+    privacy = db.get(MemberPrivacyState, member.id)
+    return {
+        "member": {"id": member.id, "name": member.name, "language": member.language,
+                   "role": member.role, "phone_number": member.phone_number,
+                   "voice_consent_active": bool(member.consent_voice)},
+        "team_assignments": [{"team_id": row.team_id, "role": row.role,
+            "from_day": row.from_day, "to_day": row.to_day, "is_helper": row.is_helper}
+            for row in assignments],
+        "attendance": [{"id": row.id, "team_id": row.team_id, "day": row.day,
+            "hours": _hours_text(row.hours), "status": row.status, "source": row.source}
+            for row in attendance],
+        "team_counts_reported": [{"id": row.id, "team_id": row.team_id, "day": row.day,
+            "qty": row.qty, "status": row.status, "source": row.source}
+            for row in entries],
+        "payouts": [{"id": row.id, "wage_run": row.wage_run, "gross": row.gross,
+            "retention": row.retention, "liability": row.liability, "net": row.net,
+            "surplus_share": row.surplus_share, "status": row.status} for row in payouts],
+        "disputes": [{"id": row.id, "order_id": row.order_id, "description": row.voice_note,
+            "status": row.status} for row in disputes],
+        "voice_activity": [{"time": row.ts.isoformat(), "language": row.language,
+            "events": row.steps_taken, "outcome": row.outcome} for row in calls],
+        "privacy_status": privacy.status if privacy else "active",
+        "not_returned": ["PIN and PIN hash", "API keys", "consent/session tokens",
+            "provider-held processing data", "shared audit-ledger contents"],
+        "stub": False,
+    }
+
+
+@router.post("/privacy/withdraw", operation_id="withdraw_voice_consent",
+             summary="Withdraw voice access consent")
+def withdraw_voice_consent(member: Member = Depends(_session_member), db: Session = Depends(get_db)):
+    member.consent_voice = False
+    privacy = db.get(MemberPrivacyState, member.id)
+    if not privacy:
+        privacy = MemberPrivacyState(member_id=member.id)
+        db.add(privacy)
+    privacy.status = "voice_withdrawn"
+    _append_ledger(db, "member_voice_consent_withdrawn", {"member_id": member.id})
+    db.add(Event(type="member_voice_consent_withdrawn",
+        payload={"member_id": member.id, "source": "member_self_service"}))
+    db.commit()
+    return {"member_id": member.id, "voice_consent_active": False,
+            "privacy_status": "voice_withdrawn", "message": "Voice access is paused. You may give consent again when you next verify, or ask your leader for help.", "stub": False}
+
+
+@router.post("/privacy/requests", operation_id="submit_privacy_request",
+             summary="Submit a privacy or data-rights request")
+def submit_privacy_request(payload: PrivacyRequestCreate,
+                           member: Member = Depends(_session_member),
+                           db: Session = Depends(get_db)):
+    existing = db.query(PrivacyRequest).filter_by(member_id=member.id,
+        request_type=payload.request_type, status="open").first()
+    if existing:
+        return {"id": existing.id, "request_type": existing.request_type,
+                "status": existing.status, "stub": False}
+    row = PrivacyRequest(id=str(uuid4()), member_id=member.id,
+        request_type=payload.request_type, details=(payload.details or "").strip() or None)
+    db.add(row)
+    if payload.request_type in {"withdrawal", "erasure"}:
+        member.consent_voice = False
+        privacy = db.get(MemberPrivacyState, member.id)
+        if not privacy:
+            privacy = MemberPrivacyState(member_id=member.id)
+            db.add(privacy)
+        privacy.status = "withdrawal_pending" if payload.request_type == "withdrawal" else "erasure_pending"
+    _append_ledger(db, "member_privacy_request_submitted", {
+        "request_id": row.id, "member_id": member.id, "request_type": row.request_type})
+    db.add(Event(type="member_privacy_request_submitted",
+        payload={"request_id": row.id, "member_id": member.id,
+                 "request_type": row.request_type}))
+    db.commit()
+    return {"id": row.id, "request_type": row.request_type, "status": row.status,
+            "privacy_status": (db.get(MemberPrivacyState, member.id).status
+                               if db.get(MemberPrivacyState, member.id) else "active"), "stub": False}
 
 
 def _render_message(db: Session, member: Member, topic: str) -> str:

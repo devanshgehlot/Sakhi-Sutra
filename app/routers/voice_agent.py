@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from collections import defaultdict, deque
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 from uuid import uuid4
@@ -41,6 +42,11 @@ class StartResponse(BaseModel):
 class EndRequest(BaseModel):
     roomName: str = Field(min_length=1, max_length=200)
     endToken: str = Field(min_length=20, max_length=200)
+
+
+class SessionStartConsent(BaseModel):
+    accepted: bool
+    notice_version: Literal["worker-voice-privacy-v1"]
 
 
 def _configuration() -> tuple[str, str, str]:
@@ -108,8 +114,10 @@ def _valid_end_token(room_name: str, token: str) -> bool:
 
 
 @router.post("/sessions/start", response_model=StartResponse)
-def start_worker_voice_session(request: Request):
-    """Start a Lyzr session without ever exposing the organization key to the app."""
+def start_worker_voice_session(payload: SessionStartConsent, request: Request):
+    """Start only after explicit agreement to the current worker voice notice."""
+    if not payload.accepted:
+        raise HTTPException(403, detail="Voice session consent is required before starting.")
     client_id = request.client.host if request.client else "unknown"
     _allow_start(client_id)
     api_key, agent_id, base_url = _configuration()

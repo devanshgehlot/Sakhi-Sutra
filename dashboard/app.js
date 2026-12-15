@@ -13,6 +13,7 @@ const S = {
   voiceConsentToken: "", // short-lived consent token used at member verification
   voiceMember: "",
   includeTestDisputes: false,
+  privacyStatus: "open",
   orderId: "",
   orders: [],
   memberCredentialNotice: null,
@@ -659,6 +660,35 @@ async function membersView() {
       </tbody></table></div>` : `<p class="muted">No members are assigned to this order yet.</p>`}</div>`;
 }
 
+async function privacyView() {
+  const result = await api("GET", `/api/privacy/requests?status=${encodeURIComponent(S.privacyStatus)}`);
+  const requests = result.requests || [];
+  const filters = ["open", "all", "completed", "retained_partially"];
+  const labels = { access: "Access my data", correction: "Correct my data", withdrawal: "Withdraw voice consent",
+    erasure: "Erase account / redact data", grievance: "Privacy concern" };
+  return `<h1>Privacy requests</h1>
+    <p class="lead">Review member requests promptly. An erasure request requires a documented decision; the category selector is an internal review record, not proof of a lawful retention basis.</p>
+    <div class="row">${filters.map((status) => `<button class="small-btn ${S.privacyStatus === status ? "primary" : ""}" data-action="privacy-filter" data-status="${status}" type="button">${status.replace(/_/g, " ")}</button>`).join("")}</div>
+    ${requests.length ? requests.map((item) => `<article class="card">
+      <div class="row spread"><div><p class="eyebrow">${esc(labels[item.request_type] || item.request_type)} · <code>${esc(item.id)}</code></p><h2>${esc(item.member_name || "Former member")}</h2><p class="muted small">Member ID: <code>${esc(item.member_id || "unavailable")}</code> · ${esc(new Date(item.created_at).toLocaleString())}</p></div><span class="badge ${item.status === "open" ? "urgent" : "ok"}">${esc(item.status.replace(/_/g, " "))}</span></div>
+      ${item.details ? `<div class="dispute-concern"><strong>Member’s request</strong><p>${esc(item.details)}</p></div>` : `<p class="muted">No additional details were included.</p>`}
+      ${item.resolution ? `<p class="small"><strong>Recorded outcome:</strong> ${esc(item.resolution)}</p>` : ""}
+      ${item.status === "open" ? privacyActionForm(item) : ""}
+    </article>`).join("") : `<div class="card muted">No ${S.privacyStatus === "all" ? "" : `${esc(S.privacyStatus.replace(/_/g, " "))} `}privacy requests found.</div>`}
+    <div class="card"><h2>Erasure limits in this prototype</h2><p class="muted">Profile and mutable activity identifiers can be redacted. Work, payout, settlement, team-history, privacy-request and immutable historical ledger records may remain linked. This dashboard records a leader’s review category and explanation; the organization must confirm the actual lawful basis, retention period, and any provider or backup deletion separately.</p></div>`;
+}
+
+function privacyActionForm(item) {
+  if (item.request_type === "correction") return `<div class="card"><h3>Apply requested corrections</h3><div class="row"><label>Correct name<input id="privacy-name-${esc(item.id)}" maxlength="120"></label><label>Correct phone<input id="privacy-phone-${esc(item.id)}" maxlength="30"></label><label>Correct language<input id="privacy-language-${esc(item.id)}" maxlength="10"></label><label class="check"><input id="privacy-clear-phone-${esc(item.id)}" type="checkbox"> Clear phone number</label></div><button class="primary" data-action="privacy-resolve" data-id="${esc(item.id)}" data-type="correction" type="button">Apply correction and close</button></div>`;
+  if (item.request_type === "erasure") return `<div class="card"><h3>Partial redaction review</h3><p class="muted small">This action does not delete the member row, historical ledger entries, retained accounting records, backups, or data already processed by Lyzr. Choose the category that the organization’s privacy/legal reviewer has confirmed and record the reason.</p><div class="row"><label>Retention review category<select id="privacy-basis-${esc(item.id)}"><option value="">Choose category</option><option value="financial_accounting">Financial/accounting record</option><option value="dispute_or_claim">Dispute or claim record</option><option value="audit_integrity">Tamper-evident audit record</option><option value="other">Other (explain)</option></select></label><label>Why must linked data remain?<input id="privacy-rationale-${esc(item.id)}" maxlength="500" placeholder="Record the reviewed reason; do not enter unnecessary personal details"></label><label class="check"><input id="privacy-confirm-${esc(item.id)}" type="checkbox"> I understand this is partial redaction and the retention basis still needs organizational review</label></div><button class="primary" data-action="privacy-resolve" data-id="${esc(item.id)}" data-type="erasure" type="button">Redact profile and record retained data</button></div>`;
+  const text = item.request_type === "withdrawal"
+    ? "Confirm voice access is disabled and explain any remaining data handling to the member."
+    : item.request_type === "access"
+      ? "Confirm the member received or was shown their self-service data copy. Do not disclose another member’s records."
+      : "Record that the member received a response and the next contact or review path.";
+  return `<p class="muted small">${esc(text)}</p><button class="primary" data-action="privacy-resolve" data-id="${esc(item.id)}" data-type="${esc(item.request_type)}" type="button">Record review completed</button>`;
+}
+
 async function qualityView() {
   const [result, risk] = await Promise.all([
     api("GET", `/api/quality-checks?order_id=${encodeURIComponent(S.orderId)}&limit=100`),
@@ -870,6 +900,7 @@ const VIEWS = {
   today: todayView,
   disputes: disputesView,
   members: membersView,
+  privacy: privacyView,
   quality: qualityView,
   calls: callsView,
   health: healthView,
@@ -896,6 +927,57 @@ async function refreshVote(type) {
 }
 
 const handlers = {
+  async "privacy-filter"(el) {
+    S.privacyStatus = el.dataset.status || "open";
+    await go("privacy");
+  },
+
+  async "privacy-resolve"(el) {
+    const id = el.dataset.id;
+    const type = el.dataset.type;
+    const data = { resolution: "" };
+    if (type === "correction") {
+      const corrections = {};
+      const name = $(`#privacy-name-${CSS.escape(id)}`)?.value.trim();
+      const phone = $(`#privacy-phone-${CSS.escape(id)}`)?.value.trim();
+      const language = $(`#privacy-language-${CSS.escape(id)}`)?.value.trim();
+      if (name) corrections.name = name;
+      if (phone) corrections.phone_number = phone;
+      if (language) corrections.language = language;
+      if ($(`#privacy-clear-phone-${CSS.escape(id)}`)?.checked) corrections.phone_number = null;
+      if (!Object.keys(corrections).length) { toast("Enter at least one corrected field.", true); return; }
+      data.corrections = corrections;
+      data.resolution = "Requested profile correction applied; member may review the updated account details.";
+      if (!confirm("Apply the entered correction to this member profile and close the request?")) return;
+    } else if (type === "erasure") {
+      const basis = $(`#privacy-basis-${CSS.escape(id)}`)?.value || "";
+      const rationale = $(`#privacy-rationale-${CSS.escape(id)}`)?.value.trim() || "";
+      const confirmed = $(`#privacy-confirm-${CSS.escape(id)}`)?.checked;
+      if (!basis || rationale.length < 10 || !confirmed) {
+        toast("Choose a reviewed retention category, give a reason of at least 10 characters, and confirm partial redaction.", true); return;
+      }
+      data.resolution = "Partial redaction performed after leader review; remaining linked records and limits were disclosed.";
+      data.confirm_retention = true;
+      data.retention_basis = basis;
+      data.retention_rationale = rationale;
+      if (!confirm("Redact direct profile and mutable activity data? Work, financial, team, privacy-request, and historical ledger links will remain as disclosed.")) return;
+    } else {
+      const messages = {
+        access: "Member was shown their authenticated self-service data copy and informed of its scope.",
+        withdrawal: "Voice access is disabled; member was informed of data that may remain.",
+        grievance: "Member received a response and the recorded follow-up path.",
+      };
+      data.resolution = messages[type] || "Request reviewed and response recorded.";
+      if (!confirm("Record this privacy request as reviewed and close it?")) return;
+    }
+    const result = await run("Review privacy request", () => api("POST",
+      `/api/privacy/requests/${encodeURIComponent(id)}/resolve`, { data }));
+    if (result) {
+      toast(result.message || "Privacy request review recorded.");
+      await go("privacy");
+    }
+  },
+
   async signin() {
     const username = $("#leader-username").value.trim();
     const password = $("#leader-password").value;

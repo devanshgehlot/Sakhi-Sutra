@@ -23,6 +23,8 @@ After the code is pushed to the `Devansh` branch, create a separate Render web s
 
 The worker service does not need either API key in its own environment. The FastAPI staging service calls Lyzr and holds `LYZR_VOICE_API_KEY`.
 
+If the organization has approved a privacy/grievance contact, add `SAKHI_PRIVACY_CONTACT` to the worker web service environment (for example, a monitored email plus where to submit a concern), then redeploy. The worker page displays this value. Do not put private credentials in it.
+
 ## Install and use on a phone
 
 ### Android / Chrome

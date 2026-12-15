@@ -19,16 +19,16 @@ from app.dependencies import require_api_key, require_identity, require_roles, r
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (AccessLog, Attendance, BuyerOrderState, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
-                        Member, MemberSkill, Order, Payout, Proposal, Rule, Stage, Team, TeamEntry,
-                        TeamMember, Vote, QualityCheck, ReliabilityRecord, AgentTrace)
+from app.models import (AccessLog, Attendance, Availability, BuyerOrderState, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+                        Member, MemberPrivacyState, MemberSkill, Order, Payout, PrivacyRequest, Proposal, Rule, Stage, Team, TeamEntry,
+                        TeamMember, Vote, VoiceMessage, QualityCheck, ReliabilityRecord, AgentTrace)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
 from app.engines.teams import make_daily_targets, score_candidate
 from app.engines.settlement import apportion, split_stage_pool
 from app.engines.risk import simulate_option as calculate_recovery_option
 from app.risk_context import load_team_risk_context
 from app.seed import reset_seed
-from app.routers.voice_security import hash_pin, issue_session
+from app.routers.voice_security import hash_pin, issue_session, verify_pin
 from app.routers.voice_security import read_session_claims
 from app.routers.agent_tools import SimulateOptionRequest, get_shortfall, simulate_option
 from app.lyzr_client import call_recovery_agent, recovery_agent_ready
@@ -62,6 +62,144 @@ class CashflowPayload(BaseModel):
 class DashboardLogin(BaseModel):
     username: str
     password: str
+
+
+class MemberPrivacyVerify(BaseModel):
+    member_id: str = Field(min_length=1, max_length=120)
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
+
+
+class MemberPrivacyRequestPayload(BaseModel):
+    request_type: str = Field(pattern=r"^(access|correction|withdrawal|erasure|grievance)$")
+    details: str | None = Field(default=None, max_length=500)
+
+
+def _privacy_member(identity: dict, db: Session) -> Member:
+    member_id = identity.get("sub")
+    if identity.get("role") != "member_privacy" or not member_id:
+        raise HTTPException(403, detail="A verified member privacy session is required")
+    member = db.get(Member, member_id)
+    if not member or member.role == "inactive":
+        raise HTTPException(403, detail="This member account is inactive")
+    return member
+
+
+@router.post("/member/privacy/verify")
+def verify_member_for_privacy(payload: MemberPrivacyVerify, db: Session = Depends(get_db)):
+    """Authenticate a member to exercise privacy rights, independently of voice consent."""
+    member = db.get(Member, payload.member_id)
+    if not member or member.role == "inactive":
+        raise HTTPException(401, detail="We could not verify those details. Please ask your leader for help.")
+    if member.pin_locked:
+        raise HTTPException(423, detail="This PIN is locked. Ask your leader to unlock the account.")
+    if not verify_pin(payload.pin, member.pin_hash):
+        member.pin_failures = (member.pin_failures or 0) + 1
+        if member.pin_failures >= 3:
+            member.pin_locked = True
+        db.commit()
+        if member.pin_locked:
+            raise HTTPException(423, detail="This PIN is locked after three failed attempts. Ask your leader to unlock it.")
+        raise HTTPException(401, detail=f"We could not verify those details. Attempts remaining: {3 - member.pin_failures}.")
+    member.pin_failures = 0
+    privacy = db.get(MemberPrivacyState, member.id)
+    if privacy is None:
+        privacy = MemberPrivacyState(member_id=member.id, status="active")
+        db.add(privacy)
+    db.add(AccessLog(who=member.id, what="privacy_rights_session_verified", when=datetime.utcnow()))
+    db.commit()
+    return {"verified": True, "member_id": member.id,
+            "privacy_status": privacy.status,
+            "session_token": issue_session(member.id, "member_privacy"),
+            "expires_in_minutes": settings.voice_session_minutes, "stub": False}
+
+
+@router.get("/member/privacy/data")
+def get_member_privacy_data(db: Session = Depends(get_db),
+                            identity: dict = Depends(require_roles("member_privacy"))):
+    """Return an authenticated member a scoped copy of their own prototype records."""
+    member = _privacy_member(identity, db)
+    teams = []
+    for assignment in db.query(TeamMember).filter_by(member_id=member.id).all():
+        team = db.get(Team, assignment.team_id)
+        order = db.get(Order, team.order_id) if team else None
+        teams.append({"team_id": assignment.team_id, "stage": team.stage if team else None,
+                      "order_id": team.order_id if team else None,
+                      "from_day": assignment.from_day, "to_day": assignment.to_day,
+                      "role": assignment.role, "is_helper": assignment.is_helper})
+    attendance = db.query(Attendance).filter_by(member_id=member.id).order_by(Attendance.day).all()
+    team_entries = db.query(TeamEntry).filter_by(reported_by=member.id).order_by(TeamEntry.day).all()
+    payouts = db.query(Payout).filter_by(member_id=member.id).order_by(Payout.wage_run).all()
+    disputes = db.query(Dispute).filter_by(member_id=member.id).order_by(Dispute.id).all()
+    calls = db.query(CallLog).filter_by(member_id=member.id).order_by(CallLog.ts.desc()).limit(100).all()
+    access_history = (db.query(AccessLog).filter_by(who=member.id)
+                      .order_by(AccessLog.when.desc()).limit(100).all())
+    requests = db.query(PrivacyRequest).filter_by(member_id=member.id).order_by(PrivacyRequest.created_at.desc()).all()
+    privacy = db.get(MemberPrivacyState, member.id)
+    result = {
+        "member": {"id": member.id, "name": member.name, "language": member.language,
+                   "phone_number": member.phone_number, "role": member.role,
+                   "voice_consent_active": bool(member.consent_voice)},
+        "privacy_status": privacy.status if privacy else "active",
+        "team_assignments": teams,
+        "attendance": [{"team_id": row.team_id, "day": row.day,
+                        "hours": f"{row.hours // 100}.{row.hours % 100:02d}",
+                        "status": row.status} for row in attendance],
+        "team_counts_reported": [{"team_id": row.team_id, "day": row.day,
+                                  "qty": row.qty, "status": row.status,
+                                  "source": row.source} for row in team_entries],
+        "payouts": [{"wage_run": row.wage_run, "gross": row.gross, "retention": row.retention,
+                     "liability": row.liability, "net": row.net, "surplus_share": row.surplus_share,
+                     "status": row.status} for row in payouts],
+        "disputes": [{"id": row.id, "order_id": row.order_id, "status": row.status,
+                      "concern": row.voice_note} for row in disputes],
+        "voice_activity": [{"date": row.ts.isoformat(), "events": row.steps_taken,
+                             "outcome": row.outcome} for row in calls],
+        "access_history": [{"date": row.when.isoformat(), "activity": row.what}
+                           for row in access_history],
+        "privacy_requests": [{"id": row.id, "type": row.request_type, "status": row.status,
+                              "created_at": row.created_at.isoformat(),
+                              "details": row.details,
+                              "resolution": row.resolution} for row in requests],
+        "excluded_security_data": ["PIN and PIN hash", "API keys", "session and consent tokens"],
+        "stub": False,
+    }
+    # Record that the authenticated member accessed their own data copy.
+    db.add(AccessLog(who=member.id, what="member_privacy_data_copy_accessed", when=datetime.utcnow()))
+    db.commit()
+    return result
+
+
+@router.post("/member/privacy/requests")
+def create_member_privacy_request(payload: MemberPrivacyRequestPayload, db: Session = Depends(get_db),
+                                  identity: dict = Depends(require_roles("member_privacy"))):
+    member = _privacy_member(identity, db)
+    details = (payload.details or "").strip() or None
+    existing = (db.query(PrivacyRequest)
+                .filter_by(member_id=member.id, request_type=payload.request_type, status="open")
+                .order_by(PrivacyRequest.created_at.desc()).first())
+    if existing:
+        privacy = db.get(MemberPrivacyState, member.id)
+        return {"id": existing.id, "request_type": existing.request_type, "status": existing.status,
+                "privacy_status": privacy.status if privacy else "active",
+                "message": "An open request of this type is already recorded for leader review.",
+                "stub": False}
+    privacy = db.get(MemberPrivacyState, member.id)
+    if privacy is None:
+        privacy = MemberPrivacyState(member_id=member.id, status="active")
+        db.add(privacy)
+    if payload.request_type in {"withdrawal", "erasure"}:
+        # Stop future voice access immediately; a leader still reviews the linked-data action.
+        member.consent_voice = False
+        privacy.status = "withdrawal_pending" if payload.request_type == "withdrawal" else "erasure_pending"
+    row = PrivacyRequest(id=str(uuid4()), member_id=member.id, request_type=payload.request_type,
+                         status="open", details=details, created_at=datetime.utcnow())
+    db.add(row)
+    db.add(AccessLog(who=member.id, what=f"privacy_request:{payload.request_type}", when=datetime.utcnow()))
+    db.commit()
+    return {"id": row.id, "request_type": row.request_type, "status": row.status,
+            "privacy_status": privacy.status,
+            "message": "Your request is recorded for leader review. An erasure request may result in partial redaction of profile and mutable activity data; linked work, financial, dispute, audit, backup, and provider-held records are not automatically erased by this prototype.",
+            "stub": False}
 
 
 class TeamEntryPayload(BaseModel):
@@ -285,9 +423,11 @@ def list_order_members(order_id: str, db: Session = Depends(get_db),
         .order_by(Member.name, Team.stage).all()
     members = {}
     for assignment, team, member in rows:
+        privacy = db.get(MemberPrivacyState, member.id)
         item = members.setdefault(member.id, {"id": member.id, "name": member.name,
             "role": member.role, "pin_locked": member.pin_locked,
-            "pin_failures": member.pin_failures, "teams": []})
+            "pin_failures": member.pin_failures,
+            "privacy_status": privacy.status if privacy else "active", "teams": []})
         item["teams"].append({"team_id": team.id, "stage": team.stage,
             "role": assignment.role, "from_day": assignment.from_day,
             "to_day": assignment.to_day})
@@ -339,6 +479,8 @@ def reset_member_pin(member_id: str, db: Session = Depends(get_db),
     member = db.get(Member, member_id)
     if not member:
         raise HTTPException(404, detail="Member not found")
+    if member.role == "inactive":
+        raise HTTPException(409, detail="This member account was redacted and cannot be reactivated by resetting a PIN")
     pin = _new_member_pin()
     member.pin_hash = hash_pin(pin)
     member.pin_failures = 0
@@ -355,11 +497,197 @@ def unlock_member_pin(member_id: str, db: Session = Depends(get_db),
     member = db.get(Member, member_id)
     if not member:
         raise HTTPException(404, detail="Member not found")
+    if member.role == "inactive":
+        raise HTTPException(409, detail="This member account is inactive")
     member.pin_failures = 0
     member.pin_locked = False
     append_ledger(db, "member_pin_unlocked", {"member_id": member_id, "actor": identity.get("sub")})
     db.commit()
     return {"member_id": member_id, "pin_locked": False, "pin_failures": 0, "stub": False}
+
+
+@router.get("/privacy/requests")
+def list_privacy_requests(status: str = "open", db: Session = Depends(get_db),
+                          identity: dict = Depends(require_roles("leader"))):
+    if status not in {"open", "all", "completed", "retained_partially"}:
+        raise HTTPException(422, detail="status must be open, all, completed, or retained_partially")
+    query = db.query(PrivacyRequest)
+    if status != "all":
+        query = query.filter_by(status=status)
+    rows = query.order_by(PrivacyRequest.created_at.desc()).limit(200).all()
+    requests = []
+    for row in rows:
+        member = db.get(Member, row.member_id)
+        privacy = db.get(MemberPrivacyState, row.member_id)
+        is_redacted = privacy is not None and privacy.status == "redacted"
+        requests.append({"id": row.id, "member_id": None if is_redacted else row.member_id,
+            "member_name": member.name if member else "Former member",
+            "request_type": row.request_type, "status": row.status,
+            "details": row.details, "resolution": row.resolution,
+            "privacy_status": privacy.status if privacy else "active",
+            "created_at": row.created_at.isoformat(),
+            "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None})
+    return {"requests": requests, "count": len(requests), "stub": False}
+
+
+@router.post("/privacy/requests/{request_id}/resolve")
+def resolve_privacy_request(request_id: str, payload: GenericPayload,
+                            db: Session = Depends(get_db),
+                            identity: dict = Depends(require_roles("leader"))):
+    row = db.get(PrivacyRequest, request_id)
+    if not row:
+        raise HTTPException(404, detail="Privacy request not found")
+    if row.status != "open":
+        raise HTTPException(409, detail="This privacy request is already closed")
+    resolution = str(payload.data.get("resolution", "")).strip()
+    if not resolution or len(resolution) > 500:
+        raise HTTPException(422, detail="data.resolution is required and must be at most 500 characters")
+    member = db.get(Member, row.member_id)
+    if not member:
+        raise HTTPException(409, detail="The linked member record is unavailable; request requires manual review")
+    privacy = db.get(MemberPrivacyState, member.id)
+    if not privacy:
+        privacy = MemberPrivacyState(member_id=member.id)
+        db.add(privacy)
+
+    retained_categories = []
+    retention_basis = None
+    retention_rationale = None
+    if row.request_type == "erasure":
+        retention_basis = str(payload.data.get("retention_basis", "")).strip()
+        retention_rationale = str(payload.data.get("retention_rationale", "")).strip()
+        allowed_bases = {"financial_accounting", "dispute_or_claim", "audit_integrity", "other"}
+        if payload.data.get("confirm_retention") is not True:
+            raise HTTPException(422, detail="Confirm that the request is for partial redaction and linked records may remain")
+        if retention_basis not in allowed_bases:
+            raise HTTPException(422, detail="Choose a retention category for leader/legal review")
+        if len(retention_rationale) < 10 or len(retention_rationale) > 500:
+            raise HTTPException(422, detail="Give a 10 to 500 character reason for retaining linked records")
+    if row.request_type == "erasure":
+        # Redact direct profile/authentication data and member identifiers from
+        # mutable operational records. Accounting and tamper-evident ledger records
+        # stay linked; this is partial redaction, not deletion of the Member row.
+        member.name = "Former member"
+        member.phone_number = None
+        member.pin_hash = hash_pin(secrets.token_hex(24))
+        member.pin_failures = 0
+        member.pin_locked = True
+        member.consent_voice = False
+        member.role = "inactive"
+        db.query(MemberSkill).filter_by(member_id=member.id).delete(synchronize_session=False)
+        db.query(Availability).filter_by(member_id=member.id).delete(synchronize_session=False)
+        db.query(VoiceMessage).filter_by(member_id=member.id).delete(synchronize_session=False)
+        def redact_member_reference(value):
+            if isinstance(value, dict):
+                return {key: ("former_member" if key in {"member_id", "who"} and item == member.id
+                              else redact_member_reference(item))
+                        for key, item in value.items()}
+            if isinstance(value, list):
+                return [redact_member_reference(item) for item in value]
+            if value == member.id:
+                return "former_member"
+            return value
+
+        call_rows = db.query(CallLog).filter_by(member_id=member.id).all()
+        for call in call_rows:
+            call.member_id = None
+            call.steps_taken = redact_member_reference(call.steps_taken or [])
+            call.transcript_ref = None
+            call.outcome = "former_member_activity_redacted"
+        db.query(AccessLog).filter_by(who=member.id).update({AccessLog.who: "former_member"},
+                                                            synchronize_session=False)
+
+        # Remove direct identifiers and free-text concern content while preserving
+        # the dispute outcome/order/payout references for any required review.
+        db.query(Dispute).filter_by(member_id=member.id).update(
+            {Dispute.member_id: None, Dispute.voice_note: None}, synchronize_session=False)
+        for entry in db.query(TeamEntry).filter_by(reported_by=member.id).all():
+            entry.reported_by = "former_member"
+            entry.flags = redact_member_reference(entry.flags or {})
+
+        # Preserve the vote tally while replacing personal keys with non-identifying
+        # labels. This is not a cryptographic or legal anonymization guarantee.
+        for vote in db.query(Vote).all():
+            cast = vote.cast or {}
+            if member.id in cast:
+                replacement = "former_member_vote"
+                suffix = 1
+                while replacement in cast:
+                    suffix += 1
+                    replacement = f"former_member_vote_{suffix}"
+                cast[replacement] = cast.pop(member.id)
+                vote.cast = cast
+
+        for trace in db.query(AgentTrace).all():
+            trace.inputs = redact_member_reference(trace.inputs or {})
+            trace.tool_calls = redact_member_reference(trace.tool_calls or [])
+            trace.output = redact_member_reference(trace.output or {})
+
+        for event in db.query(Event).all():
+            event.payload = redact_member_reference(event.payload or {})
+        privacy.status = "redacted"
+        # Scrub free text from every request for this member. A note written in
+        # an earlier access/correction request could contain direct identifiers.
+        db.query(PrivacyRequest).filter_by(member_id=member.id).update(
+            {PrivacyRequest.details: None,
+             PrivacyRequest.resolution: "Erasure review completed; linked records retained as disclosed."},
+            synchronize_session=False)
+        row.status = "retained_partially"
+        retained_categories = ["attendance and work records (member ID remains for relational history)",
+            "payout, settlement, and fairness records (member ID remains for financial history)",
+            "team assignments required by retained work records", "dispute status and payout/order links",
+            "vote totals with the member key replaced", "privacy request record",
+            "tamper-evident ledger entries (historical ledger payloads cannot be rewritten)"]
+        row.resolution = (f"Partial redaction completed. Retention category selected for review: {retention_basis}. "
+                          f"Leader rationale: {retention_rationale}. This category is recorded for review and "
+                          "does not itself establish a lawful retention basis.")
+    else:
+        if row.request_type == "correction":
+            corrections = payload.data.get("corrections")
+            if not isinstance(corrections, dict) or not corrections:
+                raise HTTPException(422, detail="Provide one or more supported fields in data.corrections")
+            allowed = {"name", "phone_number", "language"}
+            if set(corrections) - allowed:
+                raise HTTPException(422, detail="Only name, phone_number and language can be corrected here")
+            if "name" in corrections:
+                name = str(corrections["name"]).strip()
+                if not name or len(name) > 120:
+                    raise HTTPException(422, detail="Corrected name must be 1 to 120 characters")
+                member.name = name
+            if "phone_number" in corrections:
+                phone = corrections["phone_number"]
+                phone = str(phone).strip() if phone is not None else None
+                if phone and len(phone) > 30:
+                    raise HTTPException(422, detail="Corrected phone number must be at most 30 characters")
+                member.phone_number = phone or None
+            if "language" in corrections:
+                language = str(corrections["language"]).strip()
+                if not language or len(language) > 10:
+                    raise HTTPException(422, detail="Corrected language must be 1 to 10 characters")
+                member.language = language
+        row.status = "completed"
+        if row.request_type == "withdrawal":
+            member.consent_voice = False
+            privacy.status = "voice_withdrawn"
+        elif privacy.status not in {"voice_withdrawn", "erasure_pending", "redacted"}:
+            privacy.status = "active"
+
+    if row.request_type != "erasure":
+        row.resolution = resolution
+    row.details = None
+    row.resolved_at = datetime.utcnow()
+    action = "member_erasure_redaction_completed" if row.request_type == "erasure" else "member_privacy_request_resolved"
+    # Never place the member's request text or resolution narrative in the immutable ledger.
+    append_ledger(db, action, {"request_id": row.id, **({} if row.request_type == "erasure" else {"member_id": member.id}),
+        "request_type": row.request_type, "status": row.status, "actor": identity.get("sub")})
+    db.add(Event(type=action, payload={"request_id": row.id, **({} if row.request_type == "erasure" else {"member_id": member.id}),
+        "request_type": row.request_type, "actor": identity.get("sub")}))
+    db.commit()
+    return {"id": row.id, "request_type": row.request_type, "status": row.status,
+        "privacy_status": privacy.status, "retained_categories": retained_categories,
+        "retention_basis_recorded": retention_basis,
+        "message": ("Partial redaction completed: the member profile and selected mutable records were redacted as described. Some work, financial, team, privacy-request, and historical ledger records remain linked for the recorded review category. This action does not certify a legal retention basis or erase provider-held data/backups." if row.request_type == "erasure" else "Request review completed."),
+        "stub": False}
 
 
 @router.get("/orders/{order_id}")

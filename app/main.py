@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -6,6 +8,22 @@ from app.config import settings
 from app.database import Base, engine
 from app import models  # noqa: F401 - registers SQLAlchemy models
 from app.routers import agent_tools, api, voice, voice_agent
+
+
+class RedactQueryStringFromAccessLog(logging.Filter):
+    """Keep request diagnostics without writing query values such as member IDs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) >= 3:
+            args = list(record.args)
+            request_target = args[2]
+            if isinstance(request_target, str):
+                args[2] = request_target.split("?", 1)[0]
+                record.args = tuple(args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(RedactQueryStringFromAccessLog())
 
 Base.metadata.create_all(bind=engine)
 

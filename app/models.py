@@ -278,3 +278,25 @@ class ReliabilityRecord(Base):
     source: Mapped[str] = mapped_column(String, default="leader")
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class MemberPrivacyState(Base):
+    """Current member rights state; operational records remain in their source tables."""
+    __tablename__ = "member_privacy_state"
+    member_id: Mapped[str] = mapped_column(ForeignKey("members.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String, default="active")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow,
+                                                  onupdate=datetime.utcnow)
+
+
+class PrivacyRequest(Base):
+    """Member-submitted request for leader review; details are intentionally bounded."""
+    __tablename__ = "privacy_requests"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    member_id: Mapped[str] = mapped_column(ForeignKey("members.id"), index=True)
+    request_type: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default="open", index=True)
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -7,6 +7,7 @@ Sakhi Sutra is a prototype that helps a self-help group (SHG) organize a buyer o
 - **FastAPI backend (`app/`)** — order state, members and PINs, team allocation, counts, hours, quality checks, disputes, recovery proposals, ledger, cash flow, settlement, exports, and authenticated voice endpoints. It is the source of truth for calculations and persisted workflow state.
 - **Leader dashboard (`dashboard/`)** — public static site with password-based leader sign-in. It loads orders after login and provides Requests inbox, Disputes, Members & PINs, Quote, Cash flow, Rules vote, Allocation, Quality checks, Call log, Order health, and Settlement. The service API key stays on the backend; the browser receives a short-lived signed leader session.
 - **Worker voice app (`/worker`)** — installable web app (PWA) that connects to the configured Lyzr Voice Agent using WebRTC and also supports text chat. With staging configured, worker submissions are written to the same backend and appear in the leader’s Requests inbox or Disputes page. This is not a native APK or a dialable PSTN phone number.
+- **Member privacy controls** — separate PIN-authenticated data copy (viewable and downloadable to the member's device) and requests for correction, voice withdrawal, erasure review, and grievance. Leaders review requests in the dashboard. An optional `SAKHI_PRIVACY_CONTACT` can display the organization's approved privacy contact in the worker app. Erasure currently performs partial redaction; it does not erase historical ledger links, backups, or provider-held data.
 - **Buyer portal (Next.js app)** — a private-token link shows order-level progress and price and supports sample approval and delivery confirmation. It does not expose individual member records.
 - **Lyzr Recovery Agent** — an optional backend integration that receives backend-computed shortfall and simulated recovery options, ranks and explains them, and returns a proposal for leader review. It cannot approve or execute an option.
 
@@ -68,10 +69,12 @@ Use the separate staging API/database and staging API key for integration and de
 - Settlement is a transparent prototype calculation; payments are not sent.
 - Historical fairness entitlement data and real field validation with SHG participants are not established. Describe these as limitations unless validated separately.
 - The closeout document records owner/team-reported Voice and Recovery evaluation results; see its evidence notes before presenting them as independently reproduced results.
+- The privacy controls are prototype safeguards, not a DPDP compliance certification. Do not use real worker data until the organization has reviewed notices, purposes, lawful use, retention, grievance handling, and deletion across backups and providers. See [privacy and data handling](docs/privacy-and-data-handling.md).
 
 ## Documentation
 
 - [Prototype closeout status](docs/prototype-closeout-status.md)
+- [Privacy and data handling](docs/privacy-and-data-handling.md)
 - [Leader dashboard setup and operations](docs/leader-dashboard-setup.md)
 - [Worker voice PWA setup](docs/worker-voice-pwa.md)
 - [Buyer portal deployment](docs/buyer-portal-deployment.md)
