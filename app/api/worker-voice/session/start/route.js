@@ -22,7 +22,14 @@ export async function POST(request) {
     });
     const payload = await response.json().catch(() => ({}));
     return NextResponse.json(payload, { status: response.status });
-  } catch {
+  } catch (error) {
+    // Keep diagnostics in the server log only; never log consent payloads,
+    // provider credentials, or session tokens.
+    console.error('Worker voice start could not reach Sakhi API', {
+      errorName: error?.name ?? 'Error',
+      causeName: error?.cause?.name ?? null,
+      causeCode: error?.cause?.code ?? null,
+    });
     return NextResponse.json({ error: 'voice_backend_unreachable' }, { status: 502 });
   }
 }
