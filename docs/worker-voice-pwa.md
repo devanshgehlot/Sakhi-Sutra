@@ -21,7 +21,7 @@ Save the variables and manually deploy/restart the staging API service. Wait unt
 
 After the code is pushed to the `Devansh` branch, create a separate Render web service from the repository Blueprint `render-worker.yaml`. It sets `SAKHI_API_BASE` to the staging API. Wait for the new service's HTTPS URL, then open `<worker-service-url>/worker` on the phone.
 
-The worker service does not need either API key in its own environment. The FastAPI staging service calls Lyzr and holds `LYZR_VOICE_API_KEY`.
+The worker service keeps the Sakhi API key server-side for its buyer proxy; it must never be exposed as a `NEXT_PUBLIC_*` value. The FastAPI staging service calls Lyzr and holds `LYZR_VOICE_API_KEY`.
 
 If the organization has approved a privacy/grievance contact, add `SAKHI_PRIVACY_CONTACT` to the worker web service environment (for example, a monitored email plus where to submit a concern), then redeploy. The worker page displays this value. Do not put private credentials in it.
 
@@ -60,6 +60,7 @@ The worker app, Lyzr Voice Agent tools, and leader dashboard must use the **same
 Sign in as leader. After a phone call:
 
 - Submitted work hours and team counts appear in **Today** as provisional items for the leader to approve or reject.
+- A verified worker can ask the assistant where they are assigned. The backend `my_allocation` topic returns that member's recorded stage/team, order label, assignment type, and day range. To expose it in Lyzr, refresh the staging `get_message` tool from the current Voice OpenAPI spec and instruct the agent to call it with `topic: "my_allocation"`; do not hard-code an assignment in the prompt.
 - Open disputes appear in **Today** for review.
 - Callback requests appear in **Today**; mark one complete after the leader calls the member.
 - Voice API activity (consent, verification, message reads, and submissions) appears in **Call log**.

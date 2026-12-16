@@ -20,6 +20,8 @@ services:
         sync: false
       - key: SAKHI_LEADER_PASSWORD
         sync: false
+      - key: SAKHI_BUYER_ORDER_INTAKE_TOKENS
+        sync: false
       - key: SAKHI_PUBLIC_BASE_URL
         value: https://sakhi-sutra-api-staging.onrender.com
       - key: SAKHI_CORS_ORIGINS

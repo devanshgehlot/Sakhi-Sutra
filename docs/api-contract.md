@@ -22,6 +22,10 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | POST | `/api/quality-checks` | Record quality check |
 | POST | `/api/orders/{order_id}/simulate-day` | Advance scripted day |
 | GET | `/api/orders/{order_id}/today?limit=5` | Leader decision queue, capped at five items |
+| POST | `/api/buyer/order-requests` | Buyer capability-token submission of a proposed order |
+| GET | `/api/buyer/order-request-status/{request_id}` | Buyer reads only a request associated with its capability token |
+| GET | `/api/buyer/order-requests` | Leader inbox of buyer order proposals |
+| POST | `/api/buyer/order-requests/{request_id}/decision` | Leader accepts as draft or sends negotiation response/counter-offer |
 | GET | `/api/orders/{order_id}/risk` | Team shortfall/risk |
 | GET | `/agent-tools/shortfall`; POST `/agent-tools/simulate-option` | Recovery Agent read/simulate tools |
 | POST | `/api/orders/{order_id}/recovery/agent-propose` | Run configured Lyzr Recovery Agent; persist trace and pending proposal |
@@ -31,15 +35,21 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | POST | `/api/disputes` | Open payout dispute |
 | POST | `/api/orders/{order_id}/settlement/draft`, `/api/orders/{order_id}/settlement/approve` | Draft / approve group settlement |
 | POST | `/api/payouts/{payout_id}/receipt` | Record receipt |
+| GET | `/api/orders/{order_id}/payouts` | Leader payment status and outstanding amount summary |
+| POST | `/api/payouts/{payout_id}/payment-status` | Leader advances tracking from approved to payment initiated to paid confirmed |
 | GET | `/api/calls` | Call log |
 | GET | `/api/orders/{order_id}/report?format=xlsx\|pdf` | Leader-only Excel/PDF download from an already saved settlement; does not create or mutate a settlement |
 | GET | `/api/ledger/verify`; POST `/api/admin/tamper`; POST `/api/admin/reset` | Ledger/admin stubs and seed reset |
 
 ## Voice `/voice` routes
 
-`POST /voice/consent`, `POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`.
+`POST /voice/consent`, `POST /voice/verify`, `GET /voice/message`, `POST /voice/log-hours`, `POST /voice/report-count`, `POST /voice/dispute`, `POST /voice/callback`. Protected member routes require a valid `X-Voice-Session` issued by verification. `GET /voice/message` accepts `my_allocation`, which reads only the verified member's own recorded team/order assignment; the staging Lyzr tool and agent instructions must expose/use this topic to make it available in conversation.
 
 ## Important implementation notes
+
+Buyer order intake is authenticated with `X-Buyer-Intake-Token` plus the service API key. The JSON request is `{ "item":"school shirts", "qty":200, "deadline_day":12, "offer":230, "note":"optional" }`; `offer` and `note` may be null. A leader decision uses `{ "data": { "decision":"accept" } }` to create a draft order, or `{ "data": { "decision":"negotiate", "leader_message":"...", "counter_offer":230 } }`. Buyer request statuses include `pending`, `accepted` (accepted as a draft only), and `negotiation_sent`. Buyer status reads require the same capability token used to create the request.
+
+Payment tracking is leader-only. `GET /api/orders/{order_id}/payouts` returns payout lines, `amount_due`, and totals by status. `POST /api/payouts/{payout_id}/payment-status` uses `{ "data": { "status":"payment_initiated" } }` after an approved payout, followed by `{ "data": { "status":"paid_confirmed" } }` only after the external transfer completes. This is an audit/status record, not a money transfer.
 
 - OpenAPI uses JSON, snake_case, and string IDs. Money is whole-rupee integers.
 - Attendance stores hundredths of an hour as an integer (for example, 450 means 4.5 hours); the voice adapter converts exact decimal text to this representation.

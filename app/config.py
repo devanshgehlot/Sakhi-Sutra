@@ -10,6 +10,8 @@ class Settings(BaseSettings):
                               validation_alias=AliasChoices("SAKHI_CORS_ORIGINS", "CORS_ORIGINS"))
     public_base_url: str = Field(default="https://sakhi-sutra-api.onrender.com",
                                  validation_alias="SAKHI_PUBLIC_BASE_URL")
+    buyer_order_intake_tokens: str = Field(default="{}",
+        validation_alias="SAKHI_BUYER_ORDER_INTAKE_TOKENS")
     leader_username: str | None = Field(default=None, validation_alias="SAKHI_LEADER_USERNAME")
     leader_password: str | None = Field(default=None, validation_alias="SAKHI_LEADER_PASSWORD")
     voice_session_minutes: int = 30
@@ -31,6 +33,19 @@ class Settings(BaseSettings):
     @property
     def allowed_origins(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def buyer_order_intake_buyers(self) -> dict[str, str]:
+        """Capability tokens mapped to buyer display names; never expose this mapping."""
+        import json
+        try:
+            value = json.loads(self.buyer_order_intake_tokens)
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {str(token): str(name) for token, name in value.items()
+                if isinstance(token, str) and token and isinstance(name, str) and name.strip()}
 
 
 settings = Settings()

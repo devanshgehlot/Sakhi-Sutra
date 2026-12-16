@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from sqlalchemy import inspect, text
 
 from app.config import settings
 from app.database import Base, engine
@@ -26,6 +27,11 @@ class RedactQueryStringFromAccessLog(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(RedactQueryStringFromAccessLog())
 
 Base.metadata.create_all(bind=engine)
+with engine.begin() as connection:
+    columns = {column["name"] for column in inspect(engine).get_columns("buyer_order_requests")}
+    if "intake_token_hash" not in columns:
+        connection.execute(text("ALTER TABLE buyer_order_requests ADD COLUMN intake_token_hash VARCHAR(64)"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_buyer_order_requests_intake_token_hash ON buyer_order_requests (intake_token_hash)"))
 
 app = FastAPI(title="Sakhi Sutra API", version="0.1.0",
               description="SHG Order Copilot backend. Prototype routes marked stub return contract-shaped demo data.")

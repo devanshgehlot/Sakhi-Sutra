@@ -614,6 +614,30 @@ async function todayView() {
   <div class="card">${items || '<p class="muted">Nothing needs a decision right now.</p>'}</div>`;
 }
 
+async function buyerOrdersView() {
+  const result = await api("GET", "/api/buyer/order-requests?status=all");
+  const requests = result.requests || [];
+  const pending = requests.filter((request) => request.status === "pending").length;
+  return `<h1>Buyer orders</h1>
+    <p class="lead">Review buyer-submitted requests. Accepting creates a draft order for group review; it does not confirm final price or contract terms. You can also negotiate with the buyer.</p>
+    <div class="card"><p><strong>${pending}</strong> awaiting your decision</p>
+    ${requests.length ? requests.map((request) => `<article class="card buyer-request">
+      <div class="row spread"><div><p class="eyebrow">Request · <code>${esc(request.id)}</code></p><h2>${esc(request.buyer)}</h2></div><span class="badge ${request.status === "pending" ? "urgent" : "ok"}">${esc(request.status.replace(/_/g, " "))}</span></div>
+      <p><strong>${esc(request.item)}</strong> · ${esc(request.qty)} pieces · requested deadline ${esc(request.deadline_day)} days</p>
+      <p>Buyer offer: <strong>${request.offer == null ? "Not provided" : rs(request.offer) + " per piece"}</strong></p>
+      ${request.note ? `<div class="dispute-concern"><strong>Buyer note</strong><p>${esc(request.note)}</p></div>` : ""}
+      ${request.leader_message ? `<div class="banner info"><strong>Last response</strong><p>${esc(request.leader_message)}</p>${request.counter_offer != null ? `<p>Counter-offer: ${rs(request.counter_offer)} per piece</p>` : ""}</div>` : ""}
+      ${request.order_id ? `<p>Draft order created: <code>${esc(request.order_id)}</code>. Select it in the order menu to review costs and continue the group workflow.</p>` : ""}
+      ${request.status === "pending" ? `<div class="row"><button class="primary" data-action="buyer-request-accept" data-id="${esc(request.id)}" type="button">Accept into draft</button></div>
+        <label>Negotiation message<textarea id="buyer-negotiation-${esc(request.id)}" maxlength="1000" rows="3" placeholder="Explain the proposed change in price, timing, or scope"></textarea></label>
+        <label>Counter-offer per piece (optional)<input id="buyer-counter-${esc(request.id)}" type="number" min="0" step="1" inputmode="numeric" placeholder="Whole rupees"></label>
+        <button data-action="buyer-request-negotiate" data-id="${esc(request.id)}" type="button">Send negotiation</button>` : ""}
+      <p class="muted small">Received ${esc(request.created_at || "")}</p>
+    </article>`).join("") : `<p class="muted">No buyer requests yet. Share your separate buyer order-intake link to receive a proposal.</p>`}</div>`;
+}
+
+function htmlAttr(value) { return esc(value); }
+
 async function disputesView() {
   const result = await api("GET", `/api/disputes?order_id=${encodeURIComponent(S.orderId)}&include_test=${S.includeTestDisputes}`);
   const disputes = [...(result.disputes || [])].sort((a, b) =>
@@ -889,6 +913,24 @@ async function settlementView() {
   ${boothHtml("payout_approval")}`;
 }
 
+async function paymentsView() {
+  const result = await api("GET", `/api/orders/${encodeURIComponent(S.orderId)}/payouts`);
+  const rows = result.payouts || [];
+  const totals = result.totals || {};
+  const names = {
+    awaiting_approval: "Awaiting settlement approval", ready_to_pay: "Ready to pay",
+    transfer_in_progress: "Transfer in progress", paid: "Marked paid", on_hold: "On hold", unpaid: "Still unpaid",
+  };
+  return `<h1>Worker payments</h1>
+    <p class="lead">Track the amount due to each worker and update the record after an external payment is made. This screen records payment status only; it does not initiate or verify a bank transfer.</p>
+    <div class="grid">${Object.entries(names).map(([key, label]) => `<div class="card"><span class="muted small">${esc(label)}</span><h2>${rs(totals[key] ?? 0)}</h2></div>`).join("")}</div>
+    <div class="card"><h2>Per-worker payment status</h2>
+      ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Worker</th><th>Wage run</th><th class="num">Gross</th><th class="num">Retention</th><th class="num">Liability</th><th class="num">Amount due</th><th>Status</th><th>Record next step</th></tr></thead><tbody>
+      ${rows.map((p) => { const next = p.status === "approved" ? "payment_initiated" : p.status === "payment_initiated" ? "paid_confirmed" : null; const label = next === "payment_initiated" ? "Payment started" : next === "paid_confirmed" ? "Mark paid after transfer" : "—"; return `<tr><td>${esc(p.member_name)} <span class="muted small">(${esc(p.member_id)})</span></td><td>${esc(p.wage_run)}</td><td class="num">${rs(p.gross)}</td><td class="num">${rs(p.retention)}</td><td class="num">${rs(p.liability)}</td><td class="num"><strong>${rs(p.amount_due)}</strong></td><td>${esc(p.status.replace(/_/g, " "))}</td><td>${next ? `<button class="small-btn" data-action="payment-status" data-id="${esc(p.id)}" data-status="${next}" type="button">${label}</button>` : (p.status === "paused_dispute" ? "Paused for dispute" : "No action")}</td></tr>`; }).join("")}
+      </tbody></table></div>` : `<p class="muted">No payout lines exist for this order yet. Record and approve work hours, lock rules, then draft and approve settlement to create the amount-due records.</p>`}
+    </div><div class="banner warn">${esc(result.note || "Tracking only. Complete transfers through your chosen payment provider.")}</div>`;
+}
+
 /* ---------- views registry ---------- */
 
 const VIEWS = {
@@ -898,6 +940,7 @@ const VIEWS = {
   rules: rulesView,
   allocation: async () => allocationView(),
   today: todayView,
+  buyerOrders: buyerOrdersView,
   disputes: disputesView,
   members: membersView,
   privacy: privacyView,
@@ -905,6 +948,7 @@ const VIEWS = {
   calls: callsView,
   health: healthView,
   settlement: settlementView,
+  payments: paymentsView,
 };
 
 /* ---------- actions ---------- */
@@ -927,6 +971,40 @@ async function refreshVote(type) {
 }
 
 const handlers = {
+  async "buyer-request-accept"(el) {
+    if (!confirm("Accept this buyer proposal as a draft order? It will not finalize the price or contract.")) return;
+    const result = await run("Accept buyer request", () => api("POST",
+      `/api/buyer/order-requests/${encodeURIComponent(el.dataset.id)}/decision`,
+      { data: { decision: "accept" } }));
+    if (result) {
+      await loadOrders();
+      toast("Draft order created. Review it with the group before accepting final terms.");
+      go("buyerOrders");
+    }
+  },
+
+  async "buyer-request-negotiate"(el) {
+    const id = el.dataset.id;
+    const message = document.getElementById(`buyer-negotiation-${id}`)?.value.trim() || "";
+    const rawOffer = document.getElementById(`buyer-counter-${id}`)?.value.trim() || "";
+    const counter = rawOffer === "" ? null : Number(rawOffer);
+    if (message.length < 5) { toast("Write a clear negotiation message (at least 5 characters).", true); return; }
+    if (counter !== null && (!Number.isInteger(counter) || counter < 0)) { toast("Counter-offer must be a non-negative whole number of rupees.", true); return; }
+    const result = await run("Negotiate buyer request", () => api("POST",
+      `/api/buyer/order-requests/${encodeURIComponent(id)}/decision`,
+      { data: { decision: "negotiate", leader_message: message, counter_offer: counter } }));
+    if (result) { toast("Negotiation recorded for the buyer."); go("buyerOrders"); }
+  },
+
+  async "payment-status"(el) {
+    const next = el.dataset.status;
+    if (next === "paid_confirmed" && !confirm("Confirm that the transfer has actually completed before marking this worker paid.")) return;
+    if (next === "payment_initiated" && !confirm("Record that an external payment transfer has been initiated?")) return;
+    const result = await run("Update worker payment status", () => api("POST",
+      `/api/payouts/${encodeURIComponent(el.dataset.id)}/payment-status`,
+      { data: { status: next } }));
+    if (result) { toast(next === "paid_confirmed" ? "Worker payment marked paid." : "Payment initiation recorded."); go("payments"); }
+  },
   async "privacy-filter"(el) {
     S.privacyStatus = el.dataset.status || "open";
     await go("privacy");

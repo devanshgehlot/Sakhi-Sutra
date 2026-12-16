@@ -68,6 +68,24 @@ class BuyerOrderState(Base):
                                                   onupdate=datetime.utcnow)
 
 
+class BuyerOrderRequest(Base):
+    """Buyer-submitted order proposal awaiting a leader accept-or-negotiate decision."""
+    __tablename__ = "buyer_order_requests"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    buyer: Mapped[str] = mapped_column(String, nullable=False)
+    item: Mapped[str] = mapped_column(String, nullable=False)
+    qty: Mapped[int] = mapped_column(Integer, nullable=False)
+    deadline_day: Mapped[int] = mapped_column(Integer, nullable=False)
+    offer: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    leader_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    counter_offer: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    order_id: Mapped[str | None] = mapped_column(ForeignKey("orders.id"), nullable=True)
+    intake_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class Stage(Base):
     __tablename__ = "stages"
     id: Mapped[str] = mapped_column(String, primary_key=True)

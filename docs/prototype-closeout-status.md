@@ -17,16 +17,20 @@ The project has an end-to-end prototype across a FastAPI backend, a public leade
 - Leader **Privacy requests** view with request filters, correction action, review closure, and explicit partial-redaction workflow with a recorded category and rationale.
 - Worker privacy notice distinguishing Lyzr speech/text processing consent from Sakhi Sutra record-access consent; provider room shutdown is attempted on explicit end, privacy withdrawal/erasure, unexpected disconnect, and page exit.
 - Worker privacy page can display an organization-approved `SAKHI_PRIVACY_CONTACT` configured on the worker web service.
+- Buyer new-order intake link at `/buyer/new/<token>`. Submissions are capability-token scoped, privately proxied through the Next.js server, and appear in the leader's Buyer orders review. The leader can accept a proposal as a draft order or send a negotiation message/counter-offer.
+- Leader payment tracking for settlement payout lines: amounts due are visible and statuses progress from approved to payment initiated to paid confirmed. This is a ledgered manual transfer record, not payment processing.
+- Backend `my_allocation` voice-message topic returns only the verified member's stored team/order assignment.
 
 ## Before calling this deployed
 
-The new code requires leader credentials on the staging API and manual deployment of both Render services because auto-deploy is disabled. Follow [leader dashboard setup](leader-dashboard-setup.md). After deployment, sign in and verify one order, one member/PIN action, one inbox decision, and one dispute resolution against staging.
+The new code requires leader credentials and, for buyer intake, a private token map on the staging API. Manually deploy the API, static leader dashboard, and Next.js worker/buyer service because auto-deploy is disabled. The worker service needs the staging API base and service key as server-only environment variables. Follow [leader dashboard setup](leader-dashboard-setup.md), [buyer portal deployment](buyer-portal-deployment.md), and [worker PWA setup](worker-voice-pwa.md). After deployment, verify buyer proposal review, member/PIN management, one inbox decision, dispute resolution, and payment tracking against staging.
 
 ## Remaining project closeout
 
 - Attach sanitized evaluation evidence where available. Confirm VA-28 was actually exercised or mark it out of scope if keypad calling was not tested.
 - Conduct and document SHG leader field feedback if available; otherwise state clearly that participant validation was not done.
 - Rehearse the final worker-to-leader-to-settlement sequence and reconcile a fresh PDF/Excel export.
+- Refresh the staging Lyzr `get_message` tool and prompt with the `my_allocation` topic if allocation questions should be available through the voice agent.
 - Finish the project handoff and demo recording.
 - Before real worker data: obtain legal/privacy review; configure the approved `SAKHI_PRIVACY_CONTACT` on the worker service; set and implement retention periods and deletion schedules across primary data, backups, exports, logs, and processors; and add a user-linked receipt for the separate Lyzr processing consent. Current erasure redacts selected live records but preserves linked work/accounting/audit rows and does not control backups or Lyzr-held data. See [privacy and data handling](privacy-and-data-handling.md).
 

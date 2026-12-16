@@ -7,7 +7,7 @@ import tempfile
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ from app.dependencies import require_api_key, require_identity, require_roles, r
 from app.agent_traces import run_and_trace_recovery_agent
 from app.engines.costing import compute_costing, evaluate_offer, recompute_material_cost
 from app.engines.cashflow import plan_cashflow
-from app.models import (AccessLog, Attendance, Availability, BuyerOrderState, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
+from app.models import (AccessLog, Attendance, Availability, BuyerOrderRequest, BuyerOrderState, CallLog, DailyTarget, Dispute, Event, FairnessHistory, LedgerEntry,
                         Member, MemberPrivacyState, MemberSkill, Order, Payout, PrivacyRequest, Proposal, Rule, Stage, Team, TeamEntry,
                         TeamMember, Vote, VoiceMessage, QualityCheck, ReliabilityRecord, AgentTrace)
 from app.engines.rules import PRESETS, resolve_rules, tally_vote
@@ -72,6 +72,14 @@ class MemberPrivacyVerify(BaseModel):
 class MemberPrivacyRequestPayload(BaseModel):
     request_type: str = Field(pattern=r"^(access|correction|withdrawal|erasure|grievance)$")
     details: str | None = Field(default=None, max_length=500)
+
+
+class BuyerOrderIntakePayload(BaseModel):
+    item: str = Field(min_length=2, max_length=160)
+    qty: int = Field(gt=0, le=100000)
+    deadline_day: int = Field(gt=0, le=365)
+    offer: int | None = Field(default=None, ge=0, le=10000000)
+    note: str | None = Field(default=None, max_length=1000)
 
 
 def _privacy_member(identity: dict, db: Session) -> Member:
@@ -264,6 +272,142 @@ def dashboard_leader_session(payload: DashboardLogin):
 def buyer_session(order_id: str):
     return {"session_token": issue_session("buyer", "buyer", order_id),
             "role": "buyer", "order_id": order_id, "expires_in_minutes": 30}
+
+
+def _buyer_intake_identity(token: str | None) -> str:
+    buyer = settings.buyer_order_intake_buyers.get(token or "")
+    if not buyer:
+        raise HTTPException(401, detail="This buyer order link is invalid or has expired")
+    return buyer
+
+
+def _buyer_intake_token_hash(token: str) -> str:
+    return sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/buyer/order-requests")
+def submit_buyer_order_request(payload: BuyerOrderIntakePayload,
+        buyer_token: str | None = Header(default=None, alias="X-Buyer-Intake-Token"),
+        db: Session = Depends(get_db)):
+    """Accept a capability-authenticated buyer's proposed order for leader review."""
+    buyer = _buyer_intake_identity(buyer_token)
+    row = BuyerOrderRequest(id=str(uuid4()), buyer=buyer, item=payload.item.strip(),
+        qty=payload.qty, deadline_day=payload.deadline_day, offer=payload.offer,
+        note=(payload.note or "").strip() or None, status="pending",
+        intake_token_hash=_buyer_intake_token_hash(buyer_token or ""))
+    db.add(row)
+    append_ledger(db, "buyer_order_request_submitted", {"request_id": row.id,
+        "buyer": buyer, "qty": row.qty, "deadline_day": row.deadline_day})
+    db.commit()
+    return {"id": row.id, "buyer": row.buyer, "item": row.item, "qty": row.qty,
+        "deadline_day": row.deadline_day, "offer": row.offer, "status": row.status,
+        "created_at": row.created_at.isoformat() + "Z", "stub": False}
+
+
+@router.get("/buyer/order-request-status/{request_id}")
+def get_buyer_order_request(request_id: str,
+        buyer_token: str | None = Header(default=None, alias="X-Buyer-Intake-Token"),
+        db: Session = Depends(get_db)):
+    buyer = _buyer_intake_identity(buyer_token)
+    row = db.get(BuyerOrderRequest, request_id)
+    if not row or row.intake_token_hash is None or not secrets.compare_digest(
+            row.intake_token_hash, _buyer_intake_token_hash(buyer_token or "")):
+        raise HTTPException(404, detail="Order request not found")
+    return {"id": row.id, "buyer": row.buyer, "item": row.item, "qty": row.qty,
+        "deadline_day": row.deadline_day, "offer": row.offer, "status": row.status,
+        "leader_message": row.leader_message, "counter_offer": row.counter_offer,
+        "order_id": row.order_id, "created_at": row.created_at.isoformat() + "Z",
+        "stub": False}
+
+
+@router.get("/buyer/order-requests")
+def list_buyer_order_requests(status: str = "pending", db: Session = Depends(get_db),
+        identity: dict = Depends(require_roles("leader"))):
+    if status not in {"pending", "all"}:
+        raise HTTPException(422, detail="status must be pending or all")
+    query = db.query(BuyerOrderRequest)
+    if status == "pending":
+        query = query.filter_by(status="pending")
+    rows = query.order_by(BuyerOrderRequest.created_at.desc()).limit(200).all()
+    return {"requests": [{"id": row.id, "buyer": row.buyer, "item": row.item,
+        "qty": row.qty, "deadline_day": row.deadline_day, "offer": row.offer,
+        "note": row.note, "status": row.status, "leader_message": row.leader_message,
+        "counter_offer": row.counter_offer, "order_id": row.order_id,
+        "created_at": row.created_at.isoformat() + "Z"} for row in rows], "stub": False}
+
+
+def _create_order_from_buyer_request(db: Session, request: BuyerOrderRequest) -> Order:
+    slug = uuid4().hex[:10]
+    order_id = f"order-{slug}"
+    order = Order(id=order_id, buyer=request.buyer, item=request.item, qty=request.qty,
+        deadline_day=request.deadline_day, current_day=0, status="draft",
+        offer=request.offer, payment_terms="A", checklist=[])
+    db.add(order)
+    db.flush()
+    deadline = request.deadline_day
+    cutting_end = max(1, deadline // 3)
+    stitching_end = max(cutting_end + 1, (2 * deadline) // 3)
+    stitching_end = min(stitching_end, deadline)
+    windows = [
+        ("cutting", 12, 1, cutting_end),
+        ("stitching", 70, min(deadline, cutting_end + 1), stitching_end),
+        ("finishing", 13, min(deadline, stitching_end + 1), deadline),
+    ]
+    for stage_name, rate, start_day, end_day in windows:
+        start_day = min(start_day, deadline)
+        end_day = max(start_day, min(end_day, deadline))
+        team_id = f"team-{slug}-{stage_name}"
+        active_days = end_day - start_day + 1
+        daily_target = (request.qty + active_days - 1) // active_days
+        db.add(Stage(id=f"stage-{slug}-{stage_name}", order_id=order_id,
+            stage=stage_name, qty=request.qty, piece_rate=rate,
+            start_day=start_day, end_day=end_day, base_daily_target=daily_target))
+        db.add(Team(id=team_id, order_id=order_id, stage=stage_name))
+        for day in range(start_day, end_day + 1):
+            db.add(DailyTarget(team_id=team_id, day=day, base_target=daily_target,
+                carry_over=0, total_target=daily_target, actual_approved=0))
+    db.add(BuyerOrderState(order_id=order_id))
+    request.order_id = order_id
+    request.status = "accepted"
+    request.leader_message = "Your request is accepted into the leader workspace as a draft. The group will review costs and terms before confirming the order."
+    return order
+
+
+@router.post("/buyer/order-requests/{request_id}/decision")
+def decide_buyer_order_request(request_id: str, payload: GenericPayload,
+        db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
+    row = db.get(BuyerOrderRequest, request_id)
+    if not row:
+        raise HTTPException(404, detail="Buyer order request not found")
+    if row.status != "pending":
+        raise HTTPException(409, detail="This buyer request already has a decision")
+    decision = payload.data.get("decision")
+    if decision == "accept":
+        order = _create_order_from_buyer_request(db, row)
+        append_ledger(db, "buyer_order_request_accepted_as_draft", {
+            "request_id": row.id, "order_id": order.id, "buyer": row.buyer})
+        db.add(Event(type="buyer_order_request_accepted", order_id=order.id,
+            payload={"request_id": row.id, "buyer": row.buyer}))
+        db.commit()
+        return {"id": row.id, "status": row.status, "order_id": order.id,
+            "message": row.leader_message, "stub": False}
+    if decision == "negotiate":
+        message = str(payload.data.get("leader_message") or "").strip()
+        if not message or len(message) > 1000:
+            raise HTTPException(422, detail="Add a negotiation message of up to 1000 characters")
+        counter_offer = payload.data.get("counter_offer")
+        if counter_offer is not None and (isinstance(counter_offer, bool)
+                or not isinstance(counter_offer, int) or counter_offer < 0):
+            raise HTTPException(422, detail="counter_offer must be a non-negative whole-rupee amount")
+        row.status = "negotiation_sent"
+        row.leader_message = message
+        row.counter_offer = counter_offer
+        append_ledger(db, "buyer_order_request_negotiated", {"request_id": row.id,
+            "counter_offer": counter_offer})
+        db.commit()
+        return {"id": row.id, "status": row.status, "leader_message": row.leader_message,
+            "counter_offer": row.counter_offer, "stub": False}
+    raise HTTPException(422, detail="decision must be accept or negotiate")
 
 
 def _buyer_order_state(db: Session, order_id: str) -> BuyerOrderState:
@@ -2003,7 +2147,7 @@ def payout_receipt(payout_id: str, db: Session = Depends(get_db),
         raise HTTPException(403, detail="A member can only confirm her own receipt")
     if identity.get("role") not in {"leader", "member"}:
         raise HTTPException(403, detail="This role cannot confirm payout receipt")
-    if payout.status != "approved":
+    if payout.status not in {"payment_initiated", "approved"}:
         raise HTTPException(409, detail="Only an approved, undisputed payout can be marked received")
     payout.status = "paid_confirmed"
     append_ledger(db, "receipt_confirmed", {"payout_id": payout.id,
@@ -2012,6 +2156,60 @@ def payout_receipt(payout_id: str, db: Session = Depends(get_db),
         "member_id": payout.member_id}))
     db.commit()
     return {"payout_id": payout_id, "status": payout.status, "stub": False}
+
+
+@router.get("/orders/{order_id}/payouts")
+def order_payout_tracking(order_id: str, db: Session = Depends(get_db),
+        identity: dict = Depends(require_roles("leader"))):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    prefix = f"{order_id}-week-%"
+    payouts = (db.query(Payout).filter(Payout.wage_run.like(prefix))
+        .order_by(Payout.wage_run.desc(), Payout.member_id).all())
+    members = {m.id: m for m in db.query(Member).filter(
+        Member.id.in_([p.member_id for p in payouts])).all()} if payouts else {}
+    rows = [{"id": p.id, "member_id": p.member_id,
+        "member_name": members[p.member_id].name if p.member_id in members else p.member_id,
+        "wage_run": p.wage_run, "gross": p.gross, "retention": p.retention,
+        "liability": p.liability, "net": p.net, "surplus_share": p.surplus_share,
+        "amount_due": p.net + p.surplus_share, "status": p.status} for p in payouts]
+    totals = {"awaiting_approval": 0, "ready_to_pay": 0, "transfer_in_progress": 0,
+              "paid": 0, "on_hold": 0, "unpaid": 0}
+    for p in payouts:
+        amount = p.net + p.surplus_share
+        if p.status in {"draft", "acknowledged"}: totals["awaiting_approval"] += amount
+        elif p.status == "approved": totals["ready_to_pay"] += amount
+        elif p.status == "payment_initiated": totals["transfer_in_progress"] += amount
+        elif p.status == "paid_confirmed": totals["paid"] += amount
+        elif p.status == "paused_dispute": totals["on_hold"] += amount
+        if p.status != "paid_confirmed": totals["unpaid"] += amount
+    return {"order_id": order_id, "payouts": rows, "totals": totals,
+            "note": "Tracking only. Make transfers through your chosen payment provider; mark paid only after completion.",
+            "stub": False}
+
+
+@router.post("/payouts/{payout_id}/payment-status")
+def update_payout_payment_status(payout_id: str, payload: GenericPayload,
+        db: Session = Depends(get_db), identity: dict = Depends(require_roles("leader"))):
+    payout = db.get(Payout, payout_id)
+    if not payout:
+        raise HTTPException(404, detail="Payout line not found")
+    next_status = payload.data.get("status")
+    allowed = {"approved": "payment_initiated", "payment_initiated": "paid_confirmed"}
+    if next_status != allowed.get(payout.status):
+        raise HTTPException(409, detail="Payment status must move from approved to payment initiated, then to paid after the transfer completes")
+    previous = payout.status
+    payout.status = next_status
+    action = "worker_payment_transfer_started" if next_status == "payment_initiated" else "worker_payment_marked_paid"
+    details = {"payout_id": payout.id, "member_id": payout.member_id,
+        "wage_run": payout.wage_run, "previous_status": previous,
+        "status": next_status, "amount": payout.net + payout.surplus_share,
+        "actor": identity.get("sub")}
+    append_ledger(db, action, details)
+    db.add(Event(type=action, order_id=payout.wage_run.rsplit("-week-", 1)[0], payload=details))
+    db.commit()
+    return {"payout_id": payout.id, "status": payout.status, "stub": False}
 
 
 @router.get("/calls")

@@ -19,7 +19,7 @@ from app.routers.voice_security import issue_session, read_session, read_session
 router = APIRouter(prefix="/voice", dependencies=[Depends(require_api_key)])
 logger = logging.getLogger("sakhi.voice.auth")
 TOPICS = {"todays_target", "team_progress", "my_hours", "my_earnings", "payout_status",
-          "dispute_ack", "callback_ack", "errors"}
+          "my_allocation", "dispute_ack", "callback_ack", "errors"}
 voice_session_header = APIKeyHeader(name="X-Voice-Session", scheme_name="SakhiVoiceSession",
                                     auto_error=False,
                                     description="Signed member session returned by verify_member; required for member data and actions.")
@@ -374,6 +374,24 @@ def submit_privacy_request(payload: PrivacyRequestCreate,
 
 
 def _render_message(db: Session, member: Member, topic: str) -> str:
+    if topic == "my_allocation":
+        assignments = db.query(TeamMember).filter_by(member_id=member.id).order_by(
+            TeamMember.from_day, TeamMember.id).all()
+        if not assignments:
+            return "You do not have a team assignment recorded yet. Please contact your leader."
+        descriptions = []
+        for assignment in assignments:
+            assigned_team = db.get(Team, assignment.team_id)
+            assigned_order = db.get(Order, assigned_team.order_id) if assigned_team else None
+            if not assigned_team:
+                continue
+            assignment_type = "helper" if assignment.is_helper else assignment.role.replace("_", " ")
+            order_label = (f" for {assigned_order.item} with {assigned_order.buyer}"
+                           if assigned_order else "")
+            descriptions.append(
+                f"You are assigned to the {assigned_team.stage} team{order_label} as {assignment_type}, "
+                f"from day {assignment.from_day} through day {assignment.to_day}.")
+        return " ".join(descriptions) if descriptions else "Your team assignment is not available. Please contact your leader."
     team_row = db.query(TeamMember).filter_by(member_id=member.id).order_by(TeamMember.id).first()
     team = db.get(Team, team_row.team_id) if team_row else None
     order = db.get(Order, team.order_id) if team else None

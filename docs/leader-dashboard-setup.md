@@ -21,11 +21,13 @@ The browser holds the signed session in memory only. Refreshing the page signs t
 
 ## Available leader actions
 
-- **Requests inbox:** approve/reject member hours and team counts, mark callbacks handled, and review/approve recovery options.
+- **Requests inbox:** approve/reject member hours and team counts, mark callbacks handled, review/approve recovery options, and review buyer-submitted proposed orders.
+- **Buyer orders:** accept a buyer proposal into a draft order or send a negotiation message and optional counter-offer. Acceptance does not finalize the price or contract; continue the quote/group decision workflow.
 - **Disputes:** review open concerns and mark a dispute resolved after agreeing the outcome with the member. A related payout remains paused and requires review in Settlement.
 - **Members & PINs:** create an account assigned to a team; the generated six-digit PIN is shown once. Reset a forgotten PIN or unlock a member after failed attempts. Give credentials directly and privately to the member.
 - **Order selector:** changes the order used by the dashboard sections. It does not create an order.
-- **Quote, Cash flow, Rules, Allocation, Quality, Call log, Order health, Settlement:** the remaining order and group workflow.
+- **Payments:** shows approved worker amounts due and tracks manual payment as initiated/paid after transfer. It does not initiate a bank transfer or payment-provider transaction.
+- **Quote, Cash flow, Rules, Allocation, Quality, Call log, Order health, Settlement:** the remaining order and group workflow. A verified worker can ask for their assignment through the `my_allocation` voice message topic after configuring that topic in the Lyzr agent.
 
 The staging CORS setting must include the exact dashboard origin. The current staging Blueprint includes `https://sakhi-sutra-leader-dashboard.onrender.com`. If the Render Static Site URL changes, update `SAKHI_CORS_ORIGINS` on the API service and redeploy it.
 

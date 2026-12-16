@@ -1,44 +1,60 @@
-# Buyer portal staging setup
+# Buyer portals: milestone review and new order intake
 
-The buyer portal is served by the existing Next.js worker service at `/buyer/<token>`. It uses a server-side proxy: the browser never receives `SAKHI_API_KEY`. The buyer URL is a bearer link, so anyone with the full URL can view and act on that one order. Use a random token and share it only with the intended reviewer.
+The Next.js worker service hosts two distinct private-link flows:
 
-## Render environment
+- **Existing order milestones:** `/buyer/<token>` displays an existing order's public-safe progress and supports sample approval and delivery confirmation. `SAKHI_BUYER_LINKS` on the Next.js service maps token to an existing order ID.
+- **New order request:** `/buyer/new/<token>` lets a buyer submit a proposed item, quantity, deadline, optional per-piece offer, and note. `SAKHI_BUYER_ORDER_INTAKE_TOKENS` on the FastAPI service maps that token to the buyer name. The backend creates a pending request, not an accepted/contracted order. The leader can accept it into a draft order or send a negotiation response. Buyer can refresh the status using the same capability link.
 
-In the Render **Next.js worker web service** (the Node service created from `render-worker.yaml`), set:
+Both links are bearer credentials: anyone with the full URL can use the scoped portal. Generate high-entropy tokens, share privately, and revoke by removing their mapping and redeploying. Do not place tokens in source control, screenshots, analytics, or public chat.
+
+## Render configuration
+
+### FastAPI staging service
+
+In the **sakhi-sutra-api-staging Web Service** Environment (not the PostgreSQL resource), configure:
 
 | Variable | Value |
 | --- | --- |
-| `SAKHI_API_BASE` | `https://sakhi-sutra-api-staging.onrender.com` |
-| `SAKHI_API_KEY` | The staging API key from the staging FastAPI web service. Mark it secret; do not use a `NEXT_PUBLIC_` name. |
+| `SAKHI_BUYER_ORDER_INTAKE_TOKENS` | JSON map of random token to buyer display name, e.g. `{"<random-token>":"Little Scholars School"}` |
+
+Keep the map private. The existing `SAKHI_API_KEY` must remain configured on this API service.
+
+### Next.js worker service
+
+In the **sakhi-sutra-worker-voice Web Service** Environment, configure:
+
+| Variable | Value |
+| --- | --- |
+| `SAKHI_API_BASE` | `https://sakhi-sutra-api-staging.onrender.com` for staging |
+| `SAKHI_API_KEY` | The API key from that same staging FastAPI service; secret, server-only |
 | `NEXT_PUBLIC_USE_MOCK` | `false` |
-| `SAKHI_BUYER_LINKS` | JSON object mapping a random URL token to an order ID, for example `{"<random-token>":"lyzr-staging-test-order"}` with a real generated token in place of the placeholder. |
+| `SAKHI_BUYER_LINKS` | Optional JSON map for existing-order milestone links, e.g. `{"<other-random-token>":"lyzr-staging-test-order"}` |
 
-Save and manually deploy/restart the Next.js service. These settings are server environment values except `NEXT_PUBLIC_USE_MOCK`, which only selects the app's real API adapter. Never put the API key or link token in the repository.
+The buyer intake token map does not go on the worker service; it is checked by FastAPI. Save settings and manually deploy/restart both services because the Render blueprints have auto-deploy disabled.
 
-## Generate a buyer link token in PowerShell
+## Generate a private token in PowerShell
 
-Run locally in PowerShell. Keep the generated token private and do not paste it into chat or commit it:
+Run locally and do not paste the token or generated JSON into a public channel:
 
 ```powershell
 $randomBytes = New-Object byte[] 32
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
 $buyerToken = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-$links = @{}
-$links[$buyerToken] = 'lyzr-staging-test-order'
-$buyerLinksJson = $links | ConvertTo-Json -Compress
-$buyerUrl = 'https://<worker-service-host>/buyer/' + $buyerToken
+$buyerMap = @{ $buyerToken = 'Little Scholars School' } | ConvertTo-Json -Compress
+$buyerUrl = 'https://<worker-service-host>/buyer/new/' + $buyerToken
+$buyerMap
+$buyerUrl
 ```
 
-Copy `$buyerLinksJson` into the Render `SAKHI_BUYER_LINKS` value and replace `<worker-service-host>` with the existing Next.js Render hostname to form the buyer URL. Treat that URL as a credential. Use a new random token if access needs to be revoked; remove the old mapping from Render and redeploy.
+Put `$buyerMap` in the FastAPI service's `SAKHI_BUYER_ORDER_INTAKE_TOKENS`. Replace `<worker-service-host>` with the Render hostname for `sakhi-sutra-worker-voice`, then privately send `$buyerUrl` to the buyer. Use a separate random token for the old milestone link and its `SAKHI_BUYER_LINKS` map.
 
-## Staging workflow
+## Review and negotiation workflow
 
-1. Confirm the staging API and Next.js service both point to the staging environment.
-2. On the leader dashboard, connect to the staging API/order and open **Order health**.
-3. Select **Publish sample for buyer**. The backend records a submitted sample state and a ledger event.
-4. Open the buyer URL. Confirm the buyer sees order-level information only and can approve the submitted sample. Refresh both views; the status should be `approved`.
-5. After the actual delivery in the demo scenario, select **Request buyer delivery confirmation** in the leader dashboard.
-6. On the buyer URL, confirm delivery. Refresh both views and inspect the ledger. The backend records the state and a ledger event.
+1. Buyer opens `/buyer/new/<token>` and submits the proposed order details. The portal says clearly that submission is a proposal only.
+2. Leader signs in to the public dashboard and opens **Buyer orders**. Requests appear pending and identify the source buyer.
+3. Leader can accept the request as a **draft** order or send a negotiation message and optional counter-offer. Acceptance does not finalize group rules, quote, or contract; leader/group continue through the normal quote and approval process.
+4. Buyer refreshes the private intake link to see pending, accepted-as-draft, or negotiation response. The intake link status endpoint is scoped to its capability token.
+5. Existing-order sample and delivery milestones continue to use `/buyer/<token>` and are not the new-order intake flow.
 
-The buyer link cannot create an order, change prices, view member records, or approve an unsubmitted sample. A buyer action is limited to the single order mapped to that token. This prototype records confirmation; it does not verify physical delivery or transfer money. Test on staging data only.
+The browser calls a Next.js server proxy. That proxy holds `SAKHI_API_KEY`, forwards the capability token as `X-Buyer-Intake-Token`, and never returns the API key to the browser. API writes are persisted and ledgered. Do not use real purchase commitments or personal data in this prototype without the required business, privacy, and security review.

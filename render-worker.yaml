@@ -14,3 +14,9 @@ services:
     envVars:
       - key: SAKHI_API_BASE
         value: https://sakhi-sutra-api-staging.onrender.com
+      - key: SAKHI_API_KEY
+        sync: false
+      - key: NEXT_PUBLIC_USE_MOCK
+        value: "false"
+      - key: SAKHI_BUYER_LINKS
+        sync: false
