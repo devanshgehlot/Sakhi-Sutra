@@ -27,6 +27,7 @@ export async function POST(request) {
     // provider credentials, or session tokens.
     console.error('Worker voice start could not reach Sakhi API', {
       errorName: error?.name ?? 'Error',
+      referenceError: error instanceof ReferenceError ? error.message : null,
       causeName: error?.cause?.name ?? null,
       causeCode: error?.cause?.code ?? null,
     });

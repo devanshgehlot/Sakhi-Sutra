@@ -20,6 +20,7 @@ export async function POST(request) {
     // Keep diagnostics in the server log only; never log room/end tokens.
     console.error('Worker voice end could not reach Sakhi API', {
       errorName: error?.name ?? 'Error',
+      referenceError: error instanceof ReferenceError ? error.message : null,
       causeName: error?.cause?.name ?? null,
       causeCode: error?.cause?.code ?? null,
     });
