@@ -617,7 +617,7 @@ async function todayView() {
 async function buyerOrdersView() {
   const result = await api("GET", "/api/buyer/order-requests?status=all");
   const requests = result.requests || [];
-  const pending = requests.filter((request) => request.status === "pending").length;
+  const pending = requests.filter((request) => ["pending", "buyer_countered"].includes(request.status)).length;
   return `<h1>Buyer orders</h1>
     <p class="lead">Review buyer-submitted requests. Accepting creates a draft order for group review; it does not confirm final price or contract terms. You can also negotiate with the buyer.</p>
     <div class="card"><p><strong>${pending}</strong> awaiting your decision</p>
@@ -627,8 +627,9 @@ async function buyerOrdersView() {
       <p>Buyer offer: <strong>${request.offer == null ? "Not provided" : rs(request.offer) + " per piece"}</strong></p>
       ${request.note ? `<div class="dispute-concern"><strong>Buyer note</strong><p>${esc(request.note)}</p></div>` : ""}
       ${request.leader_message ? `<div class="banner info"><strong>Last response</strong><p>${esc(request.leader_message)}</p>${request.counter_offer != null ? `<p>Counter-offer: ${rs(request.counter_offer)} per piece</p>` : ""}</div>` : ""}
+      ${request.buyer_message ? `<div class="dispute-concern"><strong>Buyer response</strong><p>${esc(request.buyer_message)}</p>${request.buyer_counter_offer != null ? `<p>Buyer counter-offer: <strong>${rs(request.buyer_counter_offer)} per piece</strong></p>` : ""}</div>` : ""}
       ${request.order_id ? `<p>Draft order created: <code>${esc(request.order_id)}</code>. Select it in the order menu to review costs and continue the group workflow.</p>` : ""}
-      ${request.status === "pending" ? `<div class="row"><button class="primary" data-action="buyer-request-accept" data-id="${esc(request.id)}" type="button">Accept into draft</button></div>
+      ${["pending", "buyer_countered"].includes(request.status) ? `<div class="row"><button class="primary" data-action="buyer-request-accept" data-id="${esc(request.id)}" type="button">${request.status === "buyer_countered" ? "Accept buyer counter-offer into draft" : "Accept into draft"}</button></div>
         <label>Negotiation message<textarea id="buyer-negotiation-${esc(request.id)}" maxlength="1000" rows="3" placeholder="Explain the proposed change in price, timing, or scope"></textarea></label>
         <label>Counter-offer per piece (optional)<input id="buyer-counter-${esc(request.id)}" type="number" min="0" step="1" inputmode="numeric" placeholder="Whole rupees"></label>
         <button data-action="buyer-request-negotiate" data-id="${esc(request.id)}" type="button">Send negotiation</button>` : ""}
@@ -972,7 +973,7 @@ async function refreshVote(type) {
 
 const handlers = {
   async "buyer-request-accept"(el) {
-    if (!confirm("Accept this buyer proposal as a draft order? It will not finalize the price or contract.")) return;
+    if (!confirm("Accept this buyer proposal as a draft order? If this is a buyer counter-offer, its price will be used as the draft offer. Final group terms are still subject to review.")) return;
     const result = await run("Accept buyer request", () => api("POST",
       `/api/buyer/order-requests/${encodeURIComponent(el.dataset.id)}/decision`,
       { data: { decision: "accept" } }));

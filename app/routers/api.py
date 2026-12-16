@@ -316,6 +316,7 @@ def get_buyer_order_request(request_id: str,
     return {"id": row.id, "buyer": row.buyer, "item": row.item, "qty": row.qty,
         "deadline_day": row.deadline_day, "offer": row.offer, "status": row.status,
         "leader_message": row.leader_message, "counter_offer": row.counter_offer,
+        "buyer_message": row.buyer_message, "buyer_counter_offer": row.buyer_counter_offer,
         "order_id": row.order_id, "created_at": row.created_at.isoformat() + "Z",
         "stub": False}
 
@@ -332,16 +333,19 @@ def list_buyer_order_requests(status: str = "pending", db: Session = Depends(get
     return {"requests": [{"id": row.id, "buyer": row.buyer, "item": row.item,
         "qty": row.qty, "deadline_day": row.deadline_day, "offer": row.offer,
         "note": row.note, "status": row.status, "leader_message": row.leader_message,
-        "counter_offer": row.counter_offer, "order_id": row.order_id,
+        "counter_offer": row.counter_offer, "buyer_message": row.buyer_message,
+        "buyer_counter_offer": row.buyer_counter_offer, "order_id": row.order_id,
         "created_at": row.created_at.isoformat() + "Z"} for row in rows], "stub": False}
 
 
-def _create_order_from_buyer_request(db: Session, request: BuyerOrderRequest) -> Order:
+def _create_order_from_buyer_request(db: Session, request: BuyerOrderRequest,
+                                     agreed_offer: int | None = None) -> Order:
     slug = uuid4().hex[:10]
     order_id = f"order-{slug}"
     order = Order(id=order_id, buyer=request.buyer, item=request.item, qty=request.qty,
         deadline_day=request.deadline_day, current_day=0, status="draft",
-        offer=request.offer, payment_terms="A", checklist=[])
+        offer=request.offer if agreed_offer is None else agreed_offer,
+        payment_terms="A", checklist=[])
     db.add(order)
     db.flush()
     deadline = request.deadline_day
@@ -379,13 +383,15 @@ def decide_buyer_order_request(request_id: str, payload: GenericPayload,
     row = db.get(BuyerOrderRequest, request_id)
     if not row:
         raise HTTPException(404, detail="Buyer order request not found")
-    if row.status != "pending":
-        raise HTTPException(409, detail="This buyer request already has a decision")
+    if row.status not in {"pending", "buyer_countered"}:
+        raise HTTPException(409, detail="This buyer request is not awaiting a leader decision")
     decision = payload.data.get("decision")
     if decision == "accept":
-        order = _create_order_from_buyer_request(db, row)
+        agreed_offer = row.buyer_counter_offer if row.status == "buyer_countered" else row.offer
+        order = _create_order_from_buyer_request(db, row, agreed_offer=agreed_offer)
         append_ledger(db, "buyer_order_request_accepted_as_draft", {
-            "request_id": row.id, "order_id": order.id, "buyer": row.buyer})
+            "request_id": row.id, "order_id": order.id, "buyer": row.buyer,
+            "agreed_offer": agreed_offer})
         db.add(Event(type="buyer_order_request_accepted", order_id=order.id,
             payload={"request_id": row.id, "buyer": row.buyer}))
         db.commit()
@@ -408,6 +414,54 @@ def decide_buyer_order_request(request_id: str, payload: GenericPayload,
         return {"id": row.id, "status": row.status, "leader_message": row.leader_message,
             "counter_offer": row.counter_offer, "stub": False}
     raise HTTPException(422, detail="decision must be accept or negotiate")
+
+
+@router.post("/buyer/order-request-status/{request_id}/decision")
+def buyer_respond_to_order_request(request_id: str, payload: GenericPayload,
+        buyer_token: str | None = Header(default=None, alias="X-Buyer-Intake-Token"),
+        db: Session = Depends(get_db)):
+    """Let the capability-link holder accept a leader counter or return a counter-offer."""
+    _buyer_intake_identity(buyer_token)
+    row = db.get(BuyerOrderRequest, request_id)
+    if not row or row.intake_token_hash is None or not secrets.compare_digest(
+            row.intake_token_hash, _buyer_intake_token_hash(buyer_token or "")):
+        raise HTTPException(404, detail="Order request not found")
+    if row.status != "negotiation_sent":
+        raise HTTPException(409, detail="There is no new leader negotiation to answer")
+
+    decision = payload.data.get("decision")
+    if decision == "accept_counter":
+        if row.counter_offer is None:
+            raise HTTPException(409, detail="The leader did not include a counter-offer to accept")
+        agreed_offer = row.counter_offer
+        order = _create_order_from_buyer_request(db, row, agreed_offer=agreed_offer)
+        row.buyer_message = "The buyer accepted the leader's counter-offer. A draft order is ready for group review."
+        append_ledger(db, "buyer_accepted_leader_counter_as_draft", {
+            "request_id": row.id, "order_id": order.id, "agreed_offer": agreed_offer})
+        db.add(Event(type="buyer_accepted_counter_offer", order_id=order.id,
+            payload={"request_id": row.id, "buyer": row.buyer}))
+        db.commit()
+        return {"id": row.id, "status": row.status, "order_id": order.id,
+            "offer": agreed_offer, "message": row.leader_message, "stub": False}
+
+    if decision == "counter":
+        counter_offer = payload.data.get("counter_offer")
+        if isinstance(counter_offer, bool) or not isinstance(counter_offer, int) or not 0 <= counter_offer <= 10_000_000:
+            raise HTTPException(422, detail="counter_offer must be a whole-rupee amount from 0 to 10,000,000")
+        message = str(payload.data.get("buyer_message") or "").strip()
+        if len(message) > 1000:
+            raise HTTPException(422, detail="buyer_message must be at most 1000 characters")
+        row.buyer_counter_offer = counter_offer
+        row.buyer_message = message or None
+        row.status = "buyer_countered"
+        append_ledger(db, "buyer_counter_offer_submitted", {"request_id": row.id,
+            "buyer_counter_offer": counter_offer})
+        db.commit()
+        return {"id": row.id, "status": row.status,
+            "buyer_counter_offer": row.buyer_counter_offer,
+            "buyer_message": row.buyer_message, "stub": False}
+
+    raise HTTPException(422, detail="decision must be accept_counter or counter")
 
 
 def _buyer_order_state(db: Session, order_id: str) -> BuyerOrderState:

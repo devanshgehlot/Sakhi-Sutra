@@ -26,6 +26,7 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 | GET | `/api/buyer/order-request-status/{request_id}` | Buyer reads only a request associated with its capability token |
 | GET | `/api/buyer/order-requests` | Leader inbox of buyer order proposals |
 | POST | `/api/buyer/order-requests/{request_id}/decision` | Leader accepts as draft or sends negotiation response/counter-offer |
+| POST | `/api/buyer/order-request-status/{request_id}/decision` | Private buyer link accepts the leader counter-offer as a draft or submits a buyer counter-offer |
 | GET | `/api/orders/{order_id}/risk` | Team shortfall/risk |
 | GET | `/agent-tools/shortfall`; POST `/agent-tools/simulate-option` | Recovery Agent read/simulate tools |
 | POST | `/api/orders/{order_id}/recovery/agent-propose` | Run configured Lyzr Recovery Agent; persist trace and pending proposal |
@@ -47,7 +48,7 @@ Base app schema: `/openapi.json`. Separate Lyzr schemas: `/openapi/voice.json` a
 
 ## Important implementation notes
 
-Buyer order intake is authenticated with `X-Buyer-Intake-Token` plus the service API key. The JSON request is `{ "item":"school shirts", "qty":200, "deadline_day":12, "offer":230, "note":"optional" }`; `offer` and `note` may be null. A leader decision uses `{ "data": { "decision":"accept" } }` to create a draft order, or `{ "data": { "decision":"negotiate", "leader_message":"...", "counter_offer":230 } }`. Buyer request statuses include `pending`, `accepted` (accepted as a draft only), and `negotiation_sent`. Buyer status reads require the same capability token used to create the request.
+Buyer order intake is authenticated with `X-Buyer-Intake-Token` plus the service API key. The JSON request is `{ "item":"school shirts", "qty":200, "deadline_day":12, "offer":230, "note":"optional" }`; `offer` and `note` may be null. A leader decision uses `{ "data": { "decision":"accept" } }` to create a draft order, or `{ "data": { "decision":"negotiate", "leader_message":"...", "counter_offer":230 } }`. On a `negotiation_sent` request, the buyer uses their private link to POST `{ "data": { "decision":"accept_counter" } }` or `{ "data": { "decision":"counter", "counter_offer":240, "buyer_message":"optional" } }` to `/api/buyer/order-request-status/{request_id}/decision`. The matching capability token is required; the token is never placed in the JSON body. Buyer request statuses include `pending`, `negotiation_sent`, `buyer_countered`, and `accepted` (accepted as a draft only). Either party's accepted amount becomes the draft order offer; leader/group review still determines final terms. Buyer status reads require the same capability token used to create the request.
 
 Payment tracking is leader-only. `GET /api/orders/{order_id}/payouts` returns payout lines, `amount_due`, and totals by status. `POST /api/payouts/{payout_id}/payment-status` uses `{ "data": { "status":"payment_initiated" } }` after an approved payout, followed by `{ "data": { "status":"paid_confirmed" } }` only after the external transfer completes. This is an audit/status record, not a money transfer.
 

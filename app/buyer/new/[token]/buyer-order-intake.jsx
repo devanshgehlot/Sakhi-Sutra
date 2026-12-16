@@ -5,6 +5,7 @@ import { Banner, Button, Card } from '@/components/ui';
 
 export default function BuyerOrderIntake({ token }) {
   const [form, setForm] = useState({ item: '', qty: '', deadline_day: '', offer: '', note: '' });
+  const [responseForm, setResponseForm] = useState({ counter_offer: '', buyer_message: '' });
   const [request, setRequest] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -46,10 +47,31 @@ export default function BuyerOrderIntake({ token }) {
     finally { setBusy(false); }
   }
 
+  async function respond(decision) {
+    if (!request?.id) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/buyer/new/${encodeURIComponent(token)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          request_id: request.id,
+          decision,
+          counter_offer: responseForm.counter_offer === '' ? null : Number(responseForm.counter_offer),
+          buyer_message: responseForm.buyer_message,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Response failed (${response.status}).`);
+      await refreshStatus();
+    } catch (cause) { setError(cause.message || 'Could not send your response.'); }
+    finally { setBusy(false); }
+  }
+
   const statusCopy = {
     pending: 'Your request is with the SHG leader for review. It is not an accepted order yet.',
     accepted: 'The SHG leader accepted this request as a draft order. Final price and terms still need group review.',
-    negotiation_sent: 'The SHG leader sent a negotiation response. Please contact your SHG representative to discuss it.',
+    negotiation_sent: 'The SHG leader sent a proposal. Accept the leader counter-offer or send a counter-offer below.',
+    buyer_countered: 'Your counter-offer has been sent to the SHG leader. Refresh this page to see their response.',
   };
 
   return (
@@ -87,6 +109,25 @@ export default function BuyerOrderIntake({ token }) {
         {request.offer !== null && request.offer !== undefined && <p>Your proposed offer: Rs {request.offer} per piece</p>}
         {request.counter_offer !== null && request.counter_offer !== undefined && <p>Leader counter-offer: Rs {request.counter_offer} per piece</p>}
         {request.leader_message && <div className="buyer-intake-message"><strong>Message from the SHG leader</strong><p>{request.leader_message}</p></div>}
+        {request.buyer_counter_offer !== null && request.buyer_counter_offer !== undefined && <p>Your counter-offer: Rs {request.buyer_counter_offer} per piece</p>}
+        {request.buyer_message && <div className="buyer-intake-message"><strong>Your response</strong><p>{request.buyer_message}</p></div>}
+        {request.status === 'negotiation_sent' && <section className="buyer-response-panel">
+          <h3>Respond to the SHG leader</h3>
+          {request.counter_offer !== null && request.counter_offer !== undefined && <Button variant="primary" disabled={busy} onClick={() => respond('accept_counter')}>
+            {busy ? 'Sending…' : `Accept Rs ${request.counter_offer} per piece`}
+          </Button>}
+          <form className="buyer-response-form" onSubmit={(event) => { event.preventDefault(); respond('counter'); }}>
+            <label>Your counter-offer per piece (Rs)
+              <input type="number" required min="0" max="10000000" step="1" inputMode="numeric" value={responseForm.counter_offer}
+                onChange={(event) => setResponseForm((current) => ({ ...current, counter_offer: event.target.value }))} />
+            </label>
+            <label>Message to the SHG leader (optional)
+              <textarea maxLength={1000} rows={3} value={responseForm.buyer_message}
+                onChange={(event) => setResponseForm((current) => ({ ...current, buyer_message: event.target.value }))} />
+            </label>
+            <Button disabled={busy}>{busy ? 'Sending…' : 'Send counter-offer'}</Button>
+          </form>
+        </section>}
         <Button disabled={busy} onClick={refreshStatus}>{busy ? 'Checking…' : 'Refresh request status'}</Button>
         <p className="muted small">Keep this page link private. It is used to check this request only.</p>
       </Card>}

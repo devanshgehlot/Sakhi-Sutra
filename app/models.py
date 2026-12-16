@@ -81,6 +81,8 @@ class BuyerOrderRequest(Base):
     status: Mapped[str] = mapped_column(String, default="pending", index=True)
     leader_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     counter_offer: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    buyer_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    buyer_counter_offer: Mapped[int | None] = mapped_column(Integer, nullable=True)
     order_id: Mapped[str | None] = mapped_column(ForeignKey("orders.id"), nullable=True)
     intake_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

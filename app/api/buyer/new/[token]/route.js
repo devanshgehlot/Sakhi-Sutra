@@ -82,3 +82,39 @@ export async function GET(request, { params }) {
     headers: { 'X-API-Key': config.key, 'X-Buyer-Intake-Token': config.token },
   });
 }
+
+export async function PATCH(request, { params }) {
+  const { token } = await params;
+  const config = configForToken(token);
+  if (config.error) return config.error;
+
+  let input;
+  try { input = await request.json(); } catch { return json({ error: 'Choose a valid response.' }, { status: 400 }); }
+  const requestId = typeof input.request_id === 'string' ? input.request_id : '';
+  if (!/^[A-Za-z0-9-]{16,64}$/.test(requestId)) return json({ error: 'Order request not found.' }, { status: 404 });
+  const decision = input.decision;
+  if (decision === 'counter') {
+    if (!Number.isInteger(input.counter_offer) || input.counter_offer < 0 || input.counter_offer > 10000000) {
+      return json({ error: 'Enter a whole-rupee counter-offer from 0 to 10,000,000.' }, { status: 422 });
+    }
+    if (typeof input.buyer_message === 'string' && input.buyer_message.length > 1000) {
+      return json({ error: 'Message must be at most 1,000 characters.' }, { status: 422 });
+    }
+  } else if (decision !== 'accept_counter') {
+    return json({ error: 'Choose accept_counter or counter.' }, { status: 422 });
+  }
+
+  return backendRequest(`${config.base}/api/buyer/order-request-status/${encodeURIComponent(requestId)}/decision`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-API-Key': config.key,
+      'X-Buyer-Intake-Token': config.token,
+    },
+    body: JSON.stringify({ data: {
+      decision,
+      counter_offer: input.counter_offer,
+      buyer_message: typeof input.buyer_message === 'string' ? input.buyer_message.trim() : '',
+    } }),
+  });
+}

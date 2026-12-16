@@ -13,7 +13,7 @@ Sakhi Sutra is a controlled SHG order-workflow prototype. It connects buyer orde
 ## End-to-end workflow
 
 1. A buyer opens their private new-order link and submits item, quantity, requested deadline, optional offer, and a note. This is a proposal, not an accepted order or contract.
-2. The leader reviews it in **Buyer orders**. The leader can accept it as a draft order or send a negotiation message and optional counter-offer. The group then reviews costing, quote, and terms.
+2. The leader reviews it in **Buyer orders**. The leader can accept it as a draft order or send a negotiation message and optional counter-offer. The buyer can accept that counter into a draft or reply with a counter-offer; the leader can then accept it into a draft or negotiate again. The group then reviews costing, quote, and terms.
 3. The group reviews cash flow, votes on rules, and proposes/approves team allocation.
 4. Workers use the PWA or an authorized channel to ask for their own allocation, submit hours or team counts, request callbacks, or raise disputes. Voice access requires consent and member verification; protected calls require the verified voice session. Hours/counts remain pending until leader review.
 5. The leader reviews submissions, resolves disputes after agreeing an outcome with the member, records quality samples, and reviews recovery proposals.

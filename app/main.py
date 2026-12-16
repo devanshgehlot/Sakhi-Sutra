@@ -31,6 +31,10 @@ with engine.begin() as connection:
     columns = {column["name"] for column in inspect(engine).get_columns("buyer_order_requests")}
     if "intake_token_hash" not in columns:
         connection.execute(text("ALTER TABLE buyer_order_requests ADD COLUMN intake_token_hash VARCHAR(64)"))
+    if "buyer_message" not in columns:
+        connection.execute(text("ALTER TABLE buyer_order_requests ADD COLUMN buyer_message TEXT"))
+    if "buyer_counter_offer" not in columns:
+        connection.execute(text("ALTER TABLE buyer_order_requests ADD COLUMN buyer_counter_offer INTEGER"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_buyer_order_requests_intake_token_hash ON buyer_order_requests (intake_token_hash)"))
 
 app = FastAPI(title="Sakhi Sutra API", version="0.1.0",
