@@ -20,8 +20,8 @@ export async function POST(request) {
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const payload = await response.json().catch(() => ({}));
-    return NextResponse.json(payload, { status: response.status });
+    const result = await response.json().catch(() => ({}));
+    return NextResponse.json(result, { status: response.status });
   } catch (error) {
     // Keep diagnostics in the server log only; never log consent payloads,
     // provider credentials, or session tokens.
