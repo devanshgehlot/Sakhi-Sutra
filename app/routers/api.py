@@ -357,6 +357,7 @@ def _create_order_from_buyer_request(db: Session, request: BuyerOrderRequest,
         ("stitching", 70, min(deadline, cutting_end + 1), stitching_end),
         ("finishing", 13, min(deadline, stitching_end + 1), deadline),
     ]
+    target_windows = []
     for stage_name, rate, start_day, end_day in windows:
         start_day = min(start_day, deadline)
         end_day = max(start_day, min(end_day, deadline))
@@ -367,6 +368,14 @@ def _create_order_from_buyer_request(db: Session, request: BuyerOrderRequest,
             stage=stage_name, qty=request.qty, piece_rate=rate,
             start_day=start_day, end_day=end_day, base_daily_target=daily_target))
         db.add(Team(id=team_id, order_id=order_id, stage=stage_name))
+        target_windows.append((team_id, start_day, end_day, daily_target))
+
+    # Flush all parent teams before their daily targets. The ORM session has
+    # autoflush disabled, and these rows are linked by scalar foreign-key IDs
+    # rather than relationships, so relying on a later mixed flush can let the
+    # database receive daily_targets before the corresponding teams.
+    db.flush()
+    for team_id, start_day, end_day, daily_target in target_windows:
         for day in range(start_day, end_day + 1):
             db.add(DailyTarget(team_id=team_id, day=day, base_target=daily_target,
                 carry_over=0, total_target=daily_target, actual_approved=0))
